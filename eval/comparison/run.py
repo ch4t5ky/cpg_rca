@@ -419,6 +419,88 @@ def build_logsynthfsm(traces: dict[str, list[dict]], train_ids: list[str],
     return LogSynthFsmModel(fsm), fsm, build_s
 
 
+# ── FlexFringe model (log-based, ALERGIA state-merging via real binary) ────
+
+
+class FlexFringeModel:
+    """Full-acceptance wrapper over a FlexFringe ALERGIA-learned DFA (JSON).
+
+    FlexFringe's own JSON already marks accepting states explicitly via
+    data.total_final > 0. Current position is tracked as a set of states (NFA-style).
+    """
+
+    def __init__(self, ff_json: dict, vocab: dict[str, str]):
+        self.id_to_message = {v: k for k, v in vocab.items()}
+        nodes = {n["id"]: n for n in ff_json["nodes"]}
+        self.states = set(nodes.keys())
+        self.start_states = {n["id"] for n in ff_json["nodes"] if n["level"] == 0}
+        self.terminal_states = {
+            n["id"] for n in ff_json["nodes"]
+            if n.get("data", {}).get("total_final", 0) > 0
+        }
+        self.transitions: dict[int, list[tuple[str, int]]] = {nid: [] for nid in nodes}
+        for edge in ff_json["edges"]:
+            src, dst = int(edge["source"]), int(edge["target"])
+            message = canon(self.id_to_message[edge["name"]])
+            self.transitions[src].append((message, dst))
+        self.messages = {msg for edges in self.transitions.values() for msg, _ in edges}
+
+    def alphabet_covers(self, event: str) -> bool:
+        return canon(event) in self.messages
+
+    def check(self, events: list[str]) -> tuple[bool, int, str]:
+        current = set(self.start_states)
+        for index, event in enumerate(events, start=1):
+            msg = canon(event)
+            matched = {dst for state in current for m, dst in self.transitions.get(state, []) if m == msg}
+            if not matched:
+                if not self.alphabet_covers(event):
+                    return False, index - 1, "unknown_event"
+                return False, index - 1, "no_matching_transition"
+            current = matched
+        if current & self.terminal_states:
+            return True, len(events), ""
+        return False, len(events), "not_terminal_state"
+
+
+def build_flexfringe(traces: dict[str, list[dict]], train_ids: list[str],
+                     work_dir: Path, flexfringe_bin: Path, ini_path: Path):
+    """Run the real FlexFringe binary (ALERGIA state-merging) on train traces"""
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    vocab: dict[str, str] = {}
+    rows: list[list[str]] = []
+    for exec_id in train_ids:
+        symbols = []
+        for e in sorted(traces[exec_id], key=lambda x: x["event_index"]):
+            msg = canon(e["message"])
+            if msg not in vocab:
+                vocab[msg] = str(len(vocab))
+            symbols.append(vocab[msg])
+        rows.append(symbols)
+
+    train_path = work_dir / "train.dat"
+    with open(train_path, "w", encoding="utf-8") as fh:
+        fh.write(f"{len(rows)} {len(vocab)}\n")
+        for symbols in rows:
+            fh.write(f"1 {len(symbols)} {' '.join(symbols)}\n")
+    (work_dir / "vocab.json").write_text(json.dumps(vocab, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    out_prefix = work_dir / "model"
+    started = time.perf_counter()
+    proc = subprocess.run(
+        [str(flexfringe_bin), "--ini", str(ini_path), "--sinkson", "0",
+         "--outputfile", str(out_prefix), str(train_path)],
+        capture_output=True, text=True,
+    )
+    build_s = time.perf_counter() - started
+    if proc.returncode != 0:
+        raise RuntimeError(f"flexfringe failed: {proc.stderr[-2000:] or proc.stdout[-2000:]}")
+
+    ff_json = json.loads((work_dir / "model.final.json").read_text(encoding="utf-8"))
+    return FlexFringeModel(ff_json, vocab), build_s
+
+
 # ── evaluation ─────────────────────────────────────────────────────────────
 
 
@@ -674,8 +756,51 @@ def main(argv=None) -> int:
             lsf_cfg["error"] = f"{type(exc).__name__}: {exc}"
             summary_rows.extend(summarize([], "LogSynthFSM", status="error"))
 
+    # ── FlexFringe (log-based, ALERGIA state-merging via real external binary) ──
+    ffr_cfg = {
+        "type": "log-based (train traces -> ALERGIA state-merging -> DFA)",
+        "tool": "tudelft-cda-lab/FlexFringe — cloned+built locally, not vendored in this"
+                " repo (same convention as PRINS/LogSynthFSM: clone into"
+                " eval/comparison/baselines/FlexFringe/ and build with cmake+make)",
+        "train_traces": len(train_ids),
+    }
+    config["methods"]["FlexFringe"] = ffr_cfg
+    ffr_dir = args.out / "FlexFringe"
+    ffr_dir.mkdir(parents=True, exist_ok=True)
+    ffr_cfg["artifacts_dir"] = str(ffr_dir)
+    flexfringe_bin = BASELINES_DIR / "FlexFringe" / "flexfringe"
+    flexfringe_ini = BASELINES_DIR / "FlexFringe" / "ini" / "alergia.ini"
+    if not flexfringe_bin.is_file():
+        ffr_cfg["status"] = "blocked"
+        ffr_cfg["blocked_reason"] = (
+            "flexfringe binary not found at " + str(flexfringe_bin) +
+            " — clone https://github.com/tudelft-cda-lab/FlexFringe into"
+            " eval/comparison/baselines/FlexFringe/ and build it (cmake + make)"
+        )
+        summary_rows.extend(summarize([], "FlexFringe", status="blocked",
+                                      extra={"blocked_reason": ffr_cfg["blocked_reason"]}))
+    else:
+        try:
+            ffr_model, ffr_build_s = build_flexfringe(
+                traces, train_ids, ffr_dir / "work", flexfringe_bin, flexfringe_ini)
+            rows = evaluate_model("FlexFringe", ffr_model, cases)
+            per_execution_rows.extend(rows)
+            coverage = event_coverage(ffr_model, cases)
+            summary_rows.extend(summarize(rows, "FlexFringe", build_time_s=round(ffr_build_s, 3),
+                                          coverage=coverage,
+                                          extra={"log_to_code_accuracy": "N/A"}))
+            ffr_cfg["build_time_s"] = round(ffr_build_s, 3)
+            ffr_cfg["event_coverage"] = coverage
+            ffr_cfg["states"] = len(ffr_model.states)
+            ffr_cfg["transitions"] = sum(len(v) for v in ffr_model.transitions.values())
+            ffr_cfg["log_to_code"] = "N/A (no code-level output)"
+        except Exception as exc:  # noqa: BLE001
+            ffr_cfg["status"] = "error"
+            ffr_cfg["error"] = f"{type(exc).__name__}: {exc}"
+            summary_rows.extend(summarize([], "FlexFringe", status="error"))
+
     # ── speed comparison block ────────────────────────────────────────────
-    for method in ("cpg_rca", "PRINS", "LogSynthFSM"):
+    for method in ("cpg_rca", "PRINS", "LogSynthFSM", "FlexFringe"):
         m_rows = [r for r in per_execution_rows if r["method"] == method]
         check_total = sum(float(r["check_time_s"]) for r in m_rows)
         build_time = config["methods"][method].get("build_time_s", NA)

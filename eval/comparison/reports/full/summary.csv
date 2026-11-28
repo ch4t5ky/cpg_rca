@@ -26,3 +26,12 @@ LogSynthFSM,invalid_unknown_event,ok,83.709,0.833333,0,0,0,0,0,0,0,N/A,N/A,N/A,0
 cpg_rca,speed,ok,9.215,1.0,86,,,,,,,,,,0.002177,2.5e-05,1.0,39503.9
 PRINS,speed,ok,cached,0.833333,86,,,,,,,,,,0.000208,2e-06,N/A,413461.5
 LogSynthFSM,speed,ok,83.709,0.833333,86,,,,,,,,,,0.002479,2.9e-05,N/A,34691.4
+FlexFringe,combined,ok,0.004,0.833333,86,80,6,40,40,6,0,0.5,1.0,0.75,0.001035,1.2e-05,N/A,
+FlexFringe,valid_all,ok,0.004,0.833333,80,80,0,40,40,0,0,0.5,N/A,N/A,0.000974,1.2e-05,N/A,
+FlexFringe,valid_known,ok,0.004,0.833333,40,40,0,40,0,0,0,1.0,N/A,N/A,0.000358,9e-06,N/A,
+FlexFringe,valid_heldout,ok,0.004,0.833333,40,40,0,0,40,0,0,0.0,N/A,N/A,0.000616,1.5e-05,N/A,
+FlexFringe,valid_test_split,ok,0.004,0.833333,40,40,0,0,40,0,0,0.0,N/A,N/A,0.000616,1.5e-05,N/A,
+FlexFringe,invalid,ok,0.004,0.833333,6,0,6,0,0,6,0,N/A,1.0,N/A,6.1e-05,1e-05,N/A,
+FlexFringe,invalid_known_alphabet,ok,0.004,0.833333,6,0,6,0,0,6,0,N/A,1.0,N/A,6.1e-05,1e-05,N/A,
+FlexFringe,invalid_unknown_event,ok,0.004,0.833333,0,0,0,0,0,0,0,N/A,N/A,N/A,0,N/A,N/A,
+FlexFringe,speed,ok,0.004,0.833333,86,,,,,,,,,,0.001035,1.2e-05,N/A,83091.8
