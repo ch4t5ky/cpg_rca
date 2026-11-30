@@ -72,6 +72,16 @@
       "states": 5,
       "transitions": 5,
       "log_to_code": "N/A (no code-level output)"
+    },
+    "FlexFringe": {
+      "type": "log-based (train traces -> ALERGIA state-merging -> DFA)",
+      "train_traces": 40,
+      "build_time_s": 0.004,
+      "event_coverage": 0.833333,
+      "states": 7,
+      "transitions": 7,
+      "log_to_code": "N/A (no code-level output)",
+      "artifacts_dir": "D:\\ИТМО\\аспирантура\\cpg_rca\\eval\\comparison\\reports\\full\\LogSynthFSM"
     }
   }
 }

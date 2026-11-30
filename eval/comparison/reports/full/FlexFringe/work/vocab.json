@@ -1,0 +1,7 @@
+{
+  "operation started": "0",
+  "attempt started": "1",
+  "operation succeeded": "2",
+  "operation finished": "3",
+  "temporary failure, retrying": "4"
+}
