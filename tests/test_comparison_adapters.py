@@ -11,6 +11,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "eval" / "comparison" / "baselines" / "LogSynthFSM-KDD-2026"))
@@ -68,6 +70,9 @@ class TestCpgRcaModel:
         assert self.model.alphabet_covers("c d e")
         assert not self.model.alphabet_covers("zzz")
 
+    def test_size_reports_states_and_transitions(self):
+        assert self.model.size() == (4, 3)
+
     def test_event_normalizer_closes_alphabet_gap(self):
         # cpg_rca templates are punctuation-free; the event normalizer must
         # apply the same cleaning so "failure, retrying" matches its template
@@ -78,7 +83,11 @@ class TestCpgRcaModel:
 
 
 def make_logsynth_fsm():
-    from logsynthfsm.fsm.model import FSM, State, TemplateStateMapping, Transition
+    model_module = pytest.importorskip("logsynthfsm.fsm.model")
+    FSM = model_module.FSM
+    State = model_module.State
+    TemplateStateMapping = model_module.TemplateStateMapping
+    Transition = model_module.Transition
 
     return FSM(
         states=[State("S1", "S1", ""), State("S2", "S2", ""), State("S3", "S3", "")],

@@ -4,6 +4,9 @@ temp/
 *.zip
 cache/
 output/
+eval/comparison/reports/local/
+eval/comparison/baselines/AALpy/
+eval/comparison/baselines/FlexFringe/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

@@ -10,7 +10,13 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from eval.comparison.metrics import NA, metric_block, summarize  # noqa: E402
+from eval.comparison.metrics import NA, cv_summary, metric_block, summarize  # noqa: E402
+
+STANDARD_BLOCKS = {
+    "combined", "valid_all", "valid_known", "valid_heldout", "valid_test_split",
+    "invalid", "invalid_known_alphabet", "invalid_unknown_event",
+    "invalid_curated", "invalid_mutant",
+}
 
 
 def row(case_id, ground_truth, decision, **kw):
@@ -22,6 +28,7 @@ def row(case_id, ground_truth, decision, **kw):
         "ground_truth": ground_truth,
         "decision": decision,
         "invalid_group": kw.get("invalid_group", ""),
+        "origin": kw.get("origin", ""),
         "n_events": kw.get("n_events", 3),
         "reject_reason": kw.get("reject_reason", ""),
         "check_time_s": kw.get("check_time_s", 0.001),
@@ -96,17 +103,15 @@ class TestSummarize:
             row("k2", "valid", "rejected", group="known", split="test"),
             row("h1", "valid", "accepted", group="heldout", split="test"),
             row("i1", "invalid", "rejected", group="invalid", split="invalid",
-                invalid_group="known_alphabet"),
+                invalid_group="known_alphabet", origin="curated"),
             row("i2", "invalid", "accepted", group="invalid", split="invalid",
-                invalid_group="unknown_event"),
+                invalid_group="unknown_event", origin="mutant"),
         ]
 
     def test_standard_blocks(self):
         rows = summarize(self._rows(), "m")
         by_block = {r["block"]: r for r in rows}
-        assert set(by_block) == {"combined", "valid_all", "valid_known", "valid_heldout",
-                                 "valid_test_split", "invalid",
-                                 "invalid_known_alphabet", "invalid_unknown_event"}
+        assert set(by_block) == STANDARD_BLOCKS
         assert by_block["combined"]["recall_valid"] == pytest.approx(2 / 3)
         assert by_block["combined"]["specificity_invalid"] == 0.5
         assert by_block["combined"]["balanced_accuracy"] == pytest.approx((2 / 3 + 0.5) / 2)
@@ -129,10 +134,17 @@ class TestSummarize:
         assert by_block["valid_all"]["specificity_invalid"] is NA
         assert by_block["valid_all"]["balanced_accuracy"] is NA
 
+    def test_negative_sources_are_split_by_origin(self):
+        by_block = {r["block"]: r for r in summarize(self._rows(), "m")}
+        assert by_block["invalid_curated"]["n_invalid"] == 1
+        assert by_block["invalid_curated"]["specificity_invalid"] == 1.0
+        assert by_block["invalid_mutant"]["n_invalid"] == 1
+        assert by_block["invalid_mutant"]["specificity_invalid"] == 0.0
+
     def test_status_error_and_blocked_rows_have_na_metrics(self):
         for status in ("error", "blocked"):
             rows = summarize([], "m", status=status)
-            assert len(rows) == 8
+            assert len(rows) == len(STANDARD_BLOCKS)
             for r in rows:
                 assert r["status"] == status
                 assert r["recall_valid"] is NA
@@ -141,3 +153,44 @@ class TestSummarize:
     def test_extra_fields_propagate(self):
         rows = summarize([], "m", status="blocked", extra={"blocked_reason": "x"})
         assert all(r["blocked_reason"] == "x" for r in rows)
+
+    def test_model_size_travels_as_extra(self):
+        rows = summarize(self._rows(), "m", extra={"n_states": 13, "n_transitions": 26})
+        assert all(r["n_states"] == 13 and r["n_transitions"] == 26 for r in rows)
+
+
+class TestCvSummary:
+    def _folds(self):
+        return {
+            0: [row("v0", "valid", "accepted"), row("i0", "invalid", "rejected")],
+            1: [row("v1", "valid", "accepted"), row("i1", "invalid", "accepted")],
+        }
+
+    def test_pooled_counts_and_block_name(self):
+        pooled, per_fold = cv_summary(self._folds(), "m")
+        assert pooled["block"] == "cv2"
+        assert pooled["cv_folds"] == 2
+        assert pooled["tp_valid_accepted"] == 2 and pooled["fn_valid_rejected"] == 0
+        assert pooled["tn_invalid_rejected"] == 1 and pooled["fp_invalid_accepted"] == 1
+        assert pooled["recall_valid"] == 1.0
+        assert pooled["specificity_invalid"] == 0.5
+        assert len(per_fold) == 2
+        assert [f["fold"] for f in per_fold] == [0, 1]
+
+    def test_per_fold_spread(self):
+        pooled, _ = cv_summary(self._folds(), "m")
+        assert pooled["recall_valid_mean"] == 1.0
+        assert pooled["recall_valid_std"] == 0.0
+        assert pooled["specificity_invalid_mean"] == 0.5
+        assert pooled["specificity_invalid_std"] == pytest.approx(0.707107, abs=1e-5)
+
+    def test_undefined_fold_metrics_are_skipped_not_counted_as_zero(self):
+        folds = {0: [row("v0", "valid", "accepted")],
+                 1: [row("v1", "valid", "accepted"), row("i1", "invalid", "rejected")]}
+        pooled, _ = cv_summary(folds, "m")
+        assert pooled["specificity_invalid_mean"] == 1.0
+        assert pooled["specificity_invalid_std"] == 0.0
+
+    def test_extra_fields_propagate(self):
+        pooled, _ = cv_summary(self._folds(), "m", extra={"n_states": 7})
+        assert pooled["n_states"] == 7
