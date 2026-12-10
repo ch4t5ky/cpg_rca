@@ -3,9 +3,10 @@ between the repo (src/offline, src/online) and the vendored PRINS package).
 
 Usage:
     python eval/comparison/prins_train.py FIXTURE WORK_DIR OUT_PKL K U MINT_TIMEOUT
+                                          [TRAIN_IDS_JSON]
 
 Writes OUT_PKL with {"dfa": ..., "vocab": {...}} and <OUT_PKL>.meta.json with
-{"build_time_s": ...}. Trains on train-split executions only.
+{"build_time_s": ...}. TRAIN_IDS_JSON optionally overrides the train-split ids.
 """
 
 from __future__ import annotations
@@ -45,7 +46,14 @@ def main() -> int:
         raw.setdefault(row["execution_id"], []).append(row)
     for rows in raw.values():
         rows.sort(key=lambda e: e["event_index"])
-    train_ids = sorted(eid for eid, m in executions.items() if m["split"] == "train")
+
+    if len(sys.argv) > 7:
+        train_ids = sorted(json.loads(Path(sys.argv[7]).read_text(encoding="utf-8")))
+        missing = [eid for eid in train_ids if eid not in raw]
+        if missing:
+            raise SystemExit(f"train ids not present in the fixture logs: {missing[:5]}")
+    else:
+        train_ids = sorted(eid for eid, m in executions.items() if m["split"] == "train")
 
     # MINT's trace reader requires whitespace-free event identifiers, so the
     # shared canonical messages are encoded as stable single-token ids. This

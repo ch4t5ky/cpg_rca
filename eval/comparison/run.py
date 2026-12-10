@@ -1,46 +1,32 @@
-"""Unified acceptance-quality experiment: cpg_rca vs PRINS vs LogSynthFSM.
+"""Unified acceptance-quality experiment on RetryService.
 
-Test service : services/retryservice (synthetic RetryService with a hidden
-               call-site oracle and a fixed train/test split).
-Dataset      : eval/comparison/data/fixture_data (logs.jsonl,
-               executions.jsonl, oracle_events.jsonl). Regenerate with
-               ``python services/retryservice/retry_service.py --repetitions 20``.
-Competitors  : eval/comparison/baselines/ (vendored PRINS replication package
-               and LogSynthFSM package).
+Methods: cpg_rca (source CPG), PRINS, LogSynthFSM, FlexFringe, and AALpy
+RPNI/EDSM/Alergia (train logs).
+The fixture in ``data/fixture_data`` contains executions, logs, and a hidden
+call-site oracle. Regenerate it with
+``python services/retryservice/retry_service.py --repetitions 20``.
 
 Protocol
 --------
-* Identical train/test executions for every method; train data is used only
-  to train PRINS. cpg_rca uses only the source code CPG; LogSynthFSM would
-  use train logs through its parsing + State Discovery stage.
-* Common observable alphabet: every message is canonicalized with
-  ``normalize_message`` (numbers/hex/uuids -> ``<*>``), the same function for
-  all methods.
-* Full-acceptance semantics for everyone: a trace is accepted iff the model
-  consumes *all* events starting from an initial state and ends in an
-  accepting/terminal state. No message may be skipped.
-* Valid groups: ``known`` = scenarios present in train (immediate_success,
-  one_retry_success); ``heldout`` = test-only scenarios (two_retries_success,
-  retry_exhausted). Invalid traces come from
-  eval/comparison/invalid_traces.json and are labelled from the source-code
-  semantics of retry_service.py — never derived from any evaluated FSM.
-  ``retry budget exhausted`` (ERROR) is a *valid* terminal scenario.
-* LogSynthFSM's State Discovery stage requires an LLM provider
-  (openai/ollama). When neither is available the method is reported as
-  ``blocked`` — no substitute implementation is used. When a provider is
-  available, the experiment runs the method's own regex parsing stage and
-  its LLMStateDiscoveryAgent on the train logs and evaluates the resulting
-  FSM with the same full-acceptance semantics (start states = states without
-  incoming transitions, terminal states = states without outgoing ones).
+* All methods use the same train/test executions and event normalization
+  (``normalize_message``). Only log-based methods train on the logs.
+* A trace is accepted only when the model consumes every event from an initial
+  state and ends in an accepting state.
+* ``known`` scenarios appeared in train; ``heldout`` scenarios appear only in
+  test. ``retry budget exhausted`` is a valid terminal outcome.
+  Invalid traces come from ``invalid_traces.json`` and source-derived mutations
+  in ``oracle.py``; their labels do not come from an evaluated FSM.
+* Cross-validation retrains log-based methods on each fold's complement.
+  cpg_rca uses the same source-derived model in every fold.
+* LogSynthFSM evaluates its parsing and State Discovery FSM stage. It uses a
+  fresh Codex CLI session per request by default; OPENAI/Ollama are optional.
 
-Outputs (into --out, default eval/comparison/reports/full):
-    per_execution.csv, summary.csv, config.json
-    cpg_rca/      trie.json, fsm.json (built model)
-    PRINS/        prins_retryservice.pkl(+meta), vocab.json, prins_work/
-    LogSynthFSM/  logsynthfsm_work/ (when an LLM provider is available)
+Outputs (into --out, default eval/comparison/reports/local/full):
+    per_execution.csv, summary.csv, cv_per_fold.csv, config.json
+    cpg_rca/, PRINS/, LogSynthFSM/, FlexFringe/, AALpy-*/ model artifacts
 
 Usage:
-    python eval/comparison/run.py                # full-pipeline comparison run
+    python eval/comparison/run.py
     python eval/comparison/run.py --retrain-prins
 """
 
@@ -52,6 +38,8 @@ import json
 import os
 import pickle
 import platform
+import random
+import shutil
 import subprocess
 import sys
 import time
@@ -59,17 +47,23 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+SIZE_REFERENCE = "cpg_rca"
+
 PACKAGE_DIR = Path(__file__).resolve().parent          # eval/comparison
 REPO_ROOT = PACKAGE_DIR.parent.parent                   # repo root
 BASELINES_DIR = PACKAGE_DIR / "baselines"
 PRINS_PKG_DIR = BASELINES_DIR / "PRINS" / "PRINS"
 LOGSYNTH_DIR = BASELINES_DIR / "LogSynthFSM-KDD-2026"
+AALPY_DIR = BASELINES_DIR / "AALpy"
 
-for extra in (str(PRINS_PKG_DIR), str(REPO_ROOT), str(LOGSYNTH_DIR), str(BASELINES_DIR)):
+for extra in (str(PRINS_PKG_DIR), str(REPO_ROOT), str(LOGSYNTH_DIR), str(BASELINES_DIR),
+              str(AALPY_DIR)):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
-from eval.comparison.metrics import NA, summarize  # noqa: E402
+from eval.comparison import log_metrics  # noqa: E402
+from eval.comparison import oracle as trace_oracle  # noqa: E402
+from eval.comparison.metrics import NA, cv_summary, summarize  # noqa: E402
 from prins_data import normalize_message  # noqa: E402
 
 
@@ -132,6 +126,9 @@ class CpgRcaModel:
         self.template_call_ids: dict[str, set[str]] = defaultdict(set)
         for t in self.transitions:
             self.template_call_ids[t["template"]].add(str(t["log_call_node_id"]))
+
+    def size(self) -> tuple[int, int]:
+        return len(self.states), len(self.transitions)
 
     def norm(self, event: str) -> str:
         """Normalize an observed event exactly like the online stage does.
@@ -258,6 +255,9 @@ class PrinsModel:
         # dfa.alphabet entries are (tid, guard) pairs in this PRINS build
         self.alphabet = {a[0] if isinstance(a, tuple) else a for a in dfa.alphabet}
 
+    def size(self) -> tuple[int, int]:
+        return len(self.dfa.states), len(self.dfa.transitions)
+
     def event_id(self, event: str) -> str | None:
         return self.vocab.get(event)
 
@@ -284,6 +284,22 @@ class PrinsModel:
         return False, len(events), "not_terminal_state"
 
 
+def write_prins_fixture(traces: dict[str, list[dict]], train_ids: list[str],
+                        fixture_dir: Path) -> Path:
+    fixture_dir.mkdir(parents=True, exist_ok=True)
+    with open(fixture_dir / "logs.jsonl", "w", encoding="utf-8") as logs, \
+            open(fixture_dir / "executions.jsonl", "w", encoding="utf-8") as manifest:
+        for exec_id in sorted(train_ids):
+            entries = sorted(traces[exec_id], key=lambda e: e["event_index"])
+            for entry in entries:
+                logs.write(json.dumps({**entry, "execution_id": exec_id}) + "\n")
+            manifest.write(json.dumps({
+                "execution_id": exec_id, "scenario": "train", "split": "train",
+                "expected_valid": True,
+            }) + "\n")
+    return fixture_dir
+
+
 def build_prins(traces: dict[str, list[dict]], train_ids: list[str], work_dir: Path,
                 k: int, u: int, mint_timeout: int, prins_pkl: Path, repo_root: Path):
     """Train PRINS in an isolated subprocess and load the resulting DFA.
@@ -293,11 +309,15 @@ def build_prins(traces: dict[str, list[dict]], train_ids: list[str], work_dir: P
     otherwise makes the PRINS import order-dependent.
     """
     script = Path(__file__).with_name("prins_train.py")
-    fixture = repo_root / "eval" / "comparison" / "data" / "fixture_data"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    fixture = write_prins_fixture(traces, train_ids, work_dir / "fixture")
+    train_ids_path = work_dir / "train_ids.json"
+    train_ids_path.write_text(json.dumps(sorted(train_ids), indent=2), encoding="utf-8")
+    _ = repo_root
     started = time.perf_counter()
     proc = subprocess.run(
         [sys.executable, str(script), str(fixture), str(work_dir), str(prins_pkl),
-         str(k), str(u), str(mint_timeout)],
+         str(k), str(u), str(mint_timeout), str(train_ids_path)],
         capture_output=True, text=True, timeout=mint_timeout * 4,
     )
     if proc.returncode != 0:
@@ -313,14 +333,25 @@ def build_prins(traces: dict[str, list[dict]], train_ids: list[str], work_dir: P
 
 
 def logsynthfsm_provider() -> str:
-    """Return the LLM provider name when available, else ''."""
+    """Return the configured LLM provider or a concrete blocking reason."""
     try:
         import urllib.request
 
         from logsynthfsm.llm.local_models import OllamaClient
     except Exception as exc:  # pragma: no cover - environment dependent
         return f"logsynthfsm package not importable: {type(exc).__name__}: {exc}"
-    if os.environ.get("OPENAI_API_KEY"):
+    requested = os.environ.get("LOGSYNTHFSM_PROVIDER", "codex").lower()
+    if requested == "codex":
+        return "codex" if shutil.which("codex") else "codex CLI is not on PATH"
+    if requested not in ("auto", "openai", "ollama"):
+        return f"unsupported LOGSYNTHFSM_PROVIDER={requested!r}"
+    if requested == "openai":
+        return "openai" if os.environ.get("OPENAI_API_KEY") else "OPENAI_API_KEY is not set"
+    if requested == "ollama":
+        provider = "ollama"
+    else:
+        provider = "auto"
+    if provider == "auto" and os.environ.get("OPENAI_API_KEY"):
         return "openai"
     base = getattr(OllamaClient, "base_url", None) or "http://localhost:11434"
     try:
@@ -363,6 +394,9 @@ class LogSynthFsmModel:
         else:
             self.start_states = set(state_ids)
             self.terminal_states = set(state_ids)
+
+    def size(self) -> tuple[int, int]:
+        return len(self.fsm.state_ids()), len(self.transitions)
 
     def event_template_id(self, event: str) -> str:
         template, _ = self._templatize(event)
@@ -410,7 +444,11 @@ def build_logsynthfsm(traces: dict[str, list[dict]], train_ids: list[str],
     events_path = work_dir / "retryservice_parsed_events.csv"
     write_events_csv(events, events_path)
 
-    client = build_llm_client(provider)
+    if provider == "codex":
+        from eval.comparison.codex_client import CodexClient
+        client = CodexClient()
+    else:
+        client = build_llm_client(provider)
     agent = LLMStateDiscoveryAgent(client)
     started = time.perf_counter()
     fsm = agent.discover_from_csv(events_path)
@@ -444,6 +482,9 @@ class FlexFringeModel:
             message = canon(self.id_to_message[edge["name"]])
             self.transitions[src].append((message, dst))
         self.messages = {msg for edges in self.transitions.values() for msg, _ in edges}
+
+    def size(self) -> tuple[int, int]:
+        return len(self.states), sum(len(edges) for edges in self.transitions.values())
 
     def alphabet_covers(self, event: str) -> bool:
         return canon(event) in self.messages
@@ -501,7 +542,100 @@ def build_flexfringe(traces: dict[str, list[dict]], train_ids: list[str],
     return FlexFringeModel(ff_json, vocab), build_s
 
 
-# ── evaluation ─────────────────────────────────────────────────────────────
+AALPY_END = "<END>"
+
+
+def train_sequences(traces: dict[str, list[dict]], train_ids: list[str]) -> set[tuple[str, ...]]:
+    """Distinct normalized sequences from the training executions."""
+    return {
+        tuple(canon(e["message"]) for e in sorted(traces[eid], key=lambda x: x["event_index"]))
+        for eid in train_ids
+    }
+
+
+class AalpyDfaModel:
+    """Full-acceptance adapter for AALpy RPNI and EDSM DFAs."""
+
+    def __init__(self, dfa):
+        self.dfa = dfa
+        self.alphabet = set(dfa.get_input_alphabet())
+
+    def size(self) -> tuple[int, int]:
+        return len(self.dfa.states), sum(len(s.transitions) for s in self.dfa.states)
+
+    def alphabet_covers(self, event: str) -> bool:
+        return canon(event) in self.alphabet
+
+    def check(self, events: list[str]) -> tuple[bool, int, str]:
+        state = self.dfa.initial_state
+        for index, event in enumerate(events, start=1):
+            message = canon(event)
+            if message not in state.transitions:
+                reason = "unknown_event" if message not in self.alphabet else "no_matching_transition"
+                return False, index - 1, reason
+            state = state.transitions[message]
+        return (True, len(events), "") if state.is_accepting else (False, len(events), "not_terminal_state")
+
+
+class AalpyMcModel:
+    """Full-acceptance adapter for AALpy Alergia's Markov chain."""
+
+    def __init__(self, mc):
+        self.mc = mc
+        self.alphabet = {s.output for s in mc.states} - {AALPY_END}
+
+    def size(self) -> tuple[int, int]:
+        return len(self.mc.states), sum(len(s.transitions) for s in self.mc.states)
+
+    def alphabet_covers(self, event: str) -> bool:
+        return canon(event) in self.alphabet
+
+    @staticmethod
+    def _successors(states: set, output: str) -> set:
+        return {nxt for state in states for nxt, prob in state.transitions
+                if prob > 0 and nxt.output == output}
+
+    def check(self, events: list[str]) -> tuple[bool, int, str]:
+        current = {self.mc.initial_state}
+        for index, event in enumerate(events, start=1):
+            message = canon(event)
+            current = self._successors(current, message)
+            if not current:
+                reason = "unknown_event" if message not in self.alphabet else "no_matching_transition"
+                return False, index - 1, reason
+        return (True, len(events), "") if self._successors(current, AALPY_END) else (
+            False, len(events), "not_terminal_state")
+
+
+def build_aalpy(traces: dict[str, list[dict]], train_ids: list[str], variant: str,
+                work_dir: Path):
+    """Learn from train traces only; prefix labels encode full acceptance."""
+    from aalpy.learning_algs import run_Alergia, run_EDSM, run_RPNI
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    positives = train_sequences(traces, train_ids)
+    if variant == "Alergia":
+        data = [[AALPY_END, *seq, AALPY_END] for seq in sorted(positives)]
+        (work_dir / "train.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        started = time.perf_counter()
+        automaton = run_Alergia(data, automaton_type="mc", eps=0.05, print_info=False)
+        return AalpyMcModel(automaton), automaton, time.perf_counter() - started, {
+            "positive_sequences": len(positives)}
+
+    prefixes = {seq[:i] for seq in positives for i in range(len(seq))} - positives
+    data = [[seq, True] for seq in sorted(positives)] + [[seq, False] for seq in sorted(prefixes)]
+    (work_dir / "train.json").write_text(
+        json.dumps([[list(seq), label] for seq, label in data], ensure_ascii=False, indent=2),
+        encoding="utf-8")
+    learner = {"RPNI": run_RPNI, "EDSM": run_EDSM}[variant]
+    started = time.perf_counter()
+    automaton = learner(data, "dfa", print_info=False)
+    build_s = time.perf_counter() - started
+    if automaton is None:
+        raise RuntimeError(f"AALpy {variant} rejected the training data")
+    return AalpyDfaModel(automaton), automaton, build_s, {
+        "positive_sequences": len(positives), "negative_prefixes": len(prefixes)}
+
 
 
 def evaluate_model(method: str, model, cases: list[dict]) -> list[dict]:
@@ -510,10 +644,6 @@ def evaluate_model(method: str, model, cases: list[dict]) -> list[dict]:
         started = time.perf_counter()
         accepted, n_processed, reason = model.check(case["events"])
         check_s = time.perf_counter() - started
-        # Negative traces containing an event outside *this* model's alphabet
-        # are rejected trivially (unknown event) — that says nothing about the
-        # model's understanding of structure. Split them from the cases whose
-        # events are all known, where rejection is a real selectivity signal.
         if case["ground_truth"] == "invalid":
             invalid_group = ("unknown_event"
                              if any(not model.alphabet_covers(e) for e in case["events"])
@@ -527,6 +657,7 @@ def evaluate_model(method: str, model, cases: list[dict]) -> list[dict]:
             "split": case.get("split", ""),
             "scenario": case.get("scenario", ""),
             "ground_truth": case["ground_truth"],
+            "origin": case.get("origin", ""),
             "decision": "accepted" if accepted else "rejected",
             "invalid_group": invalid_group,
             "n_events": n_processed,
@@ -538,11 +669,88 @@ def evaluate_model(method: str, model, cases: list[dict]) -> list[dict]:
 
 
 def event_coverage(model, cases: list[dict]) -> float:
-    distinct = {e for c in cases for e in c["events"]}
+    distinct = {e for case in cases for e in case["events"]}
     if not distinct:
         return 1.0
-    covered = sum(1 for e in distinct if model.alphabet_covers(e))
+    covered = sum(1 for event in distinct if model.alphabet_covers(event))
     return round(covered / len(distinct), 6)
+
+
+def model_size(model) -> dict:
+    """States/transitions of an inferred model, uniformly across methods."""
+    states, transitions = model.size()
+    return {"n_states": states, "n_transitions": transitions}
+
+
+
+
+def make_folds(ids: list[str], k: int, seed: int) -> list[list[str]]:
+    """Partition *ids* into *k* non-overlapping folds (seeded, reproducible)."""
+    shuffled = sorted(ids)
+    random.Random(seed).shuffle(shuffled)
+    return [shuffled[i::k] for i in range(k)]
+
+
+def cross_validate(method: str, rebuild, traces: dict[str, list[dict]],
+                   valid_ids: list[str], folds: list[list[str]],
+                   curated_events, max_attempts: int,
+                   mutation_limit: int | None,
+                   mutants: bool = True) -> tuple[dict, list[dict], dict]:
+    """Retrain on each fold's complement and score its held-out traces."""
+    rows_by_fold: dict[int, list[dict]] = {}
+    fold_stats = []
+    for index, fold in enumerate(folds):
+        held_out = sorted(fold)
+        train_ids = sorted(set(valid_ids) - set(held_out))
+        started = time.perf_counter()
+        model = rebuild(train_ids, index)
+        fold_build_s = time.perf_counter() - started
+
+        sequences = {tuple(canon(e["message"]) for e in traces[eid]) for eid in held_out}
+        cases = [
+            {"case_id": eid, "group": "cv", "split": "cv_test", "scenario": "cv",
+             "ground_truth": "valid", "origin": "fixture",
+             "events": [canon(e["message"]) for e in traces[eid]]}
+            for eid in held_out
+        ]
+        fold_mutants = trace_oracle.mutant_traces(
+            sequences, max_attempts=max_attempts, exclude=curated_events,
+            limit=mutation_limit, id_prefix=f"cv{index}-mutant") if mutants else []
+        cases.extend({
+            "case_id": spec["case_id"], "group": "cv", "split": "cv_test",
+            "scenario": "cv", "ground_truth": "invalid", "origin": "mutant",
+            "events": spec["events"],
+        } for spec in fold_mutants)
+
+        rows = evaluate_model(method, model, cases)
+        for row in rows:
+            row["fold"] = index
+        rows_by_fold[index] = rows
+        states, transitions = model.size()
+        fold_stats.append({
+            "fold": index, "train_traces": len(train_ids), "heldout_traces": len(held_out),
+            "heldout_sequences": len(sequences), "mutants": len(fold_mutants),
+            "build_time_s": round(fold_build_s, 6),
+            "n_states": states, "n_transitions": transitions,
+        })
+
+    mean_states = round(sum(s["n_states"] for s in fold_stats) / len(fold_stats), 1)
+    mean_transitions = round(sum(s["n_transitions"] for s in fold_stats) / len(fold_stats), 1)
+    pooled, per_fold = cv_summary(rows_by_fold, method,
+                                  extra={"n_states": mean_states,
+                                         "n_transitions": mean_transitions})
+    for row, stats in zip(per_fold, fold_stats):
+        row.update({k: v for k, v in stats.items() if k != "fold"})
+    info = {
+        "folds": len(folds),
+        "mean_build_time_s": round(
+            sum(s["build_time_s"] for s in fold_stats) / len(fold_stats), 6)
+        if fold_stats else NA,
+        "mean_n_states": mean_states,
+        "mean_n_transitions": mean_transitions,
+        "mutants_enabled": mutants,
+    }
+    return pooled, per_fold, info
 
 
 # ── main ───────────────────────────────────────────────────────────────────
@@ -556,17 +764,35 @@ def main(argv=None) -> int:
     parser.add_argument("--dot", type=Path,
                         default=REPO_ROOT / "services" / "retryservice" / "export.dot")
     parser.add_argument("--out", type=Path, default=None,
-                        help="report directory (default: eval/comparison/reports/full)")
+                        help="report directory (default: eval/comparison/reports/local/full)")
     parser.add_argument("--retrain-prins", action="store_true",
                         help="re-run PRINS training even if a cached model exists")
     parser.add_argument("--prins-k", type=int, default=2)
     parser.add_argument("--prins-u", type=int, default=1)
     parser.add_argument("--mint-timeout", type=int, default=300)
+    parser.add_argument("--cv-folds", type=int, default=10,
+                        help="k for k-fold cross-validation over the valid traces "
+                             "(0 disables the CV block)")
+    parser.add_argument("--cv-seed", type=int, default=42,
+                        help="seed of the fold partition (reproducibility)")
+    parser.add_argument("--cv-logsynthfsm", action="store_true",
+                        help="include LogSynthFSM in the CV block; off by default "
+                             "because every fold re-runs its LLM State Discovery stage")
+    parser.add_argument("--no-mutants", action="store_true",
+                        help="evaluate only the curated invalid traces (no mutation-"
+                             "generated negatives)")
+    parser.add_argument("--mutation-limit", type=int, default=None,
+                        help="cap the number of generated negatives (balanced across "
+                             "the three operators); default: the full single-edit "
+                             "neighbourhood")
+    parser.add_argument("--max-attempts", type=int, default=trace_oracle.DEFAULT_MAX_ATTEMPTS,
+                        help="max_attempts of RetryService.execute, i.e. the parameter "
+                             "the ground-truth oracle is instantiated with")
     args = parser.parse_args(argv)
 
     args.variant = "full"
     if args.out is None:
-        args.out = PACKAGE_DIR / "reports" / args.variant
+        args.out = PACKAGE_DIR / "reports" / "local" / args.variant
     args.out = args.out.resolve()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -582,22 +808,48 @@ def main(argv=None) -> int:
             "split": meta["split"],
             "scenario": meta["scenario"],
             "ground_truth": "valid" if meta["expected_valid"] else "invalid",
+            "origin": "fixture",
             "events": [canon(e["message"]) for e in traces[exec_id]],
         })
+    curated_events = []
     for spec in invalid_specs:
+        events = [canon(m) for m in spec["events"]]
+        curated_events.append(tuple(events))
         cases.append({
             "case_id": spec["case_id"],
             "group": "invalid",
             "split": "invalid",
             "scenario": "invalid",
             "ground_truth": "invalid",
-            "events": [canon(m) for m in spec["events"]],
+            "origin": "curated",
+            "events": events,
             "invalid_reason": spec["reason"],
         })
 
+    observed_sequences = {tuple(c["events"]) for c in cases if c["ground_truth"] == "valid"}
+    mutant_specs: list[dict] = []
+    if not args.no_mutants:
+        mutant_specs = trace_oracle.mutant_traces(
+            observed_sequences, max_attempts=args.max_attempts,
+            exclude=curated_events, limit=args.mutation_limit)
+        for spec in mutant_specs:
+            cases.append({
+                "case_id": spec["case_id"],
+                "group": "invalid",
+                "split": "invalid",
+                "scenario": "invalid",
+                "ground_truth": "invalid",
+                "origin": "mutant",
+                "events": spec["events"],
+                "invalid_reason": spec["reason"],
+                "mutation_operator": spec["operator"],
+            })
+
     train_ids = sorted(k for k, m in executions.items() if m["split"] == "train")
+    valid_ids = sorted(c["case_id"] for c in cases if c["ground_truth"] == "valid")
     per_execution_rows: list[dict] = []
     summary_rows: list[dict] = []
+    cv_builders: dict[str, object] = {}
     config: dict = {
         "started_utc": datetime.now(timezone.utc).isoformat(),
         "variant": args.variant,
@@ -610,26 +862,34 @@ def main(argv=None) -> int:
         "split": {
             "train": sorted({executions[k]["scenario"] for k in train_ids}),
             "test": sorted({executions[k]["scenario"] for k in executions if executions[k]["split"] == "test"}),
-            "group_rule": "known = scenarios present in train; heldout = test-only scenarios",
-            "generator": "services/retryservice/retry_service.py --repetitions 20 (deterministic)",
         },
-        "seeds": {"prins_max_traces_sample": 42, "comment": "no random sampling in this run"},
-        "alphabet": "normalize_message (numbers/hex/uuids -> <*>) for every method",
-        "acceptance": "full acceptance: initial state, every event consumed, terminal state; no skipping",
+        "seeds": {"prins_max_traces_sample": 42, "cv_fold_partition": args.cv_seed},
         "invalid_traces": {
-            "source": "eval/comparison/invalid_traces.json",
-            "labelling": "independent: derived from retry_service.py source semantics, not from any evaluated FSM",
-            "n": len(invalid_specs),
+            "curated": {
+                "n": len(invalid_specs),
+            },
+            "mutants": {
+                "n": len(mutant_specs),
+                "limit": args.mutation_limit,
+                "enabled": not args.no_mutants,
+            },
+            "oracle": {
+                "max_attempts": args.max_attempts,
+            },
         },
+        "cross_validation": {},
+        "input_logs": {},
         "methods": {},
     }
 
+    config["input_logs"] = log_metrics.dataset_metrics(
+        {eid: [canon(e["message"]) for e in entries] for eid, entries in traces.items()},
+        components={eid: [e.get("service", "") for e in entries]
+                    for eid, entries in traces.items()},
+    )
+
     # ── cpg_rca ──────────────────────────────────────────────────────────
-    cpg_cfg = {"flow_max_depth": 5, "flow_max_paths": 50,
-               "entrypoint": "RetryService.execute (resolved by name; Joern ids are not stable)",
-               "event_cleaning":
-               "events normalized with src/online/trie_matcher.normalize_text "
-               "(the online-stage runtime policy; offline artifacts unchanged)"}
+    cpg_cfg = {"flow_max_depth": 5, "flow_max_paths": 50}
     config["methods"]["cpg_rca"] = {"type": "code-based (CPG -> semantic flow -> FSM)", **cpg_cfg}
     cpg_dir = args.out / "cpg_rca"
     cpg_dir.mkdir(parents=True, exist_ok=True)
@@ -645,9 +905,12 @@ def main(argv=None) -> int:
         per_execution_rows.extend(rows)
         coverage = event_coverage(cpg_model, cases)
         summary_rows.extend(summarize(rows, "cpg_rca", build_time_s=round(cpg_build_s, 3),
-                                      coverage=coverage))
+                                      coverage=coverage, extra=model_size(cpg_model)))
         config["methods"]["cpg_rca"]["build_time_s"] = round(cpg_build_s, 3)
         config["methods"]["cpg_rca"]["event_coverage"] = coverage
+        config["methods"]["cpg_rca"].update(model_size(cpg_model))
+        # The source-based model is reused across CV folds.
+        cv_builders["cpg_rca"] = lambda _train_ids, _fold: cpg_model
 
         # log-to-code matching accuracy against the hidden call-site oracle
         line_map = cpg_call_line_map(cpg_graph)
@@ -669,7 +932,6 @@ def main(argv=None) -> int:
             "matched_to_call_site": matched,
             "line_correct": correct,
             "accuracy": round(correct / matched, 6) if matched else "N/A",
-            "note": "oracle line compared with CPG CALL node LINE_NUMBER of every template-matched call id",
         }
         config["methods"]["cpg_rca"]["log_to_code"] = log2code
         for row in summary_rows:
@@ -682,46 +944,68 @@ def main(argv=None) -> int:
 
     # ── PRINS ────────────────────────────────────────────────────────────
     prins_cfg = {"k": args.prins_k, "u": args.prins_u, "mint_timeout_s": args.mint_timeout,
-                 "ignore_values": True, "train_traces": len(train_ids),
-                 "alphabet_encoding": "canonical messages mapped to whitespace-free ids E0000.. (MINT input format)"}
+                 "ignore_values": True, "train_traces": len(train_ids)}
     config["methods"]["PRINS"] = {"type": "log-based (train traces -> MINT -> hybrid determinization)", **prins_cfg}
     prins_dir = args.out / "PRINS"
     prins_dir.mkdir(parents=True, exist_ok=True)
     prins_cfg["artifacts_dir"] = str(prins_dir)
     prins_pkl = prins_dir / "prins_retryservice.pkl"
-    try:
-        if prins_pkl.is_file() and not args.retrain_prins:
-            with open(prins_pkl, "rb") as fh:
-                cached = pickle.load(fh)
-            prins_model = PrinsModel(cached["dfa"], cached["vocab"])
-            prins_build_s = "cached"
-        else:
-            prins_model, prins_build_s = build_prins(
-                traces, train_ids, prins_dir / "prins_work",
-                k=args.prins_k, u=args.prins_u, mint_timeout=args.mint_timeout,
-                prins_pkl=prins_pkl, repo_root=REPO_ROOT,
-            )
-        rows = evaluate_model("PRINS", prins_model, cases)
-        per_execution_rows.extend(rows)
-        coverage = event_coverage(prins_model, cases)
-        summary_rows.extend(summarize(rows, "PRINS", build_time_s=prins_build_s,
-                                      coverage=coverage, extra={"log_to_code_accuracy": "N/A"}))
-        config["methods"]["PRINS"]["build_time_s"] = prins_build_s
-        config["methods"]["PRINS"]["event_coverage"] = coverage
-        config["methods"]["PRINS"]["states"] = len(prins_model.dfa.states)
-        config["methods"]["PRINS"]["transitions"] = len(prins_model.dfa.transitions)
-        config["methods"]["PRINS"]["log_to_code"] = "N/A (no code-level output)"
-        (prins_dir / "vocab.json").write_text(
-            json.dumps(prins_model.vocab, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception as exc:  # noqa: BLE001
-        config["methods"]["PRINS"]["status"] = "error"
-        config["methods"]["PRINS"]["error"] = f"{type(exc).__name__}: {exc}"
-        summary_rows.extend(summarize([], "PRINS", status="error"))
+    if not PRINS_PKG_DIR.is_dir():
+        prins_cfg["status"] = "blocked"
+        prins_cfg["blocked_reason"] = (
+            "PRINS replication package not found at " + str(PRINS_PKG_DIR) +
+            "; required for training and loading cached models"
+        )
+        config["methods"]["PRINS"]["status"] = prins_cfg["status"]
+        config["methods"]["PRINS"]["blocked_reason"] = prins_cfg["blocked_reason"]
+        summary_rows.extend(summarize(
+            [], "PRINS", status="blocked",
+            extra={"blocked_reason": prins_cfg["blocked_reason"]}))
+    else:
+        try:
+            if prins_pkl.is_file() and not args.retrain_prins:
+                with open(prins_pkl, "rb") as fh:
+                    cached = pickle.load(fh)
+                prins_model = PrinsModel(cached["dfa"], cached["vocab"])
+                prins_build_s = "cached"
+            else:
+                prins_model, prins_build_s = build_prins(
+                    traces, train_ids, prins_dir / "prins_work",
+                    k=args.prins_k, u=args.prins_u, mint_timeout=args.mint_timeout,
+                    prins_pkl=prins_pkl, repo_root=REPO_ROOT,
+                )
+            rows = evaluate_model("PRINS", prins_model, cases)
+            per_execution_rows.extend(rows)
+            coverage = event_coverage(prins_model, cases)
+            summary_rows.extend(summarize(rows, "PRINS", build_time_s=prins_build_s,
+                                          coverage=coverage,
+                                          extra={"log_to_code_accuracy": "N/A",
+                                                 **model_size(prins_model)}))
+            config["methods"]["PRINS"]["build_time_s"] = prins_build_s
+            config["methods"]["PRINS"]["event_coverage"] = coverage
+            config["methods"]["PRINS"].update(model_size(prins_model))
+            config["methods"]["PRINS"]["log_to_code"] = "N/A (no code-level output)"
+            (prins_dir / "vocab.json").write_text(
+                json.dumps(prins_model.vocab, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            def rebuild_prins(fold_train_ids, fold):
+                fold_dir = prins_dir / "cv" / f"fold{fold:02d}"
+                model, _build_s = build_prins(
+                    traces, fold_train_ids, fold_dir / "prins_work",
+                    k=args.prins_k, u=args.prins_u, mint_timeout=args.mint_timeout,
+                    prins_pkl=fold_dir / "prins_retryservice.pkl", repo_root=REPO_ROOT,
+                )
+                return model
+
+            cv_builders["PRINS"] = rebuild_prins
+        except Exception as exc:  # noqa: BLE001
+            config["methods"]["PRINS"]["status"] = "error"
+            config["methods"]["PRINS"]["error"] = f"{type(exc).__name__}: {exc}"
+            summary_rows.extend(summarize([], "PRINS", status="error"))
 
     # ── LogSynthFSM (FSM stage: parsing + State Discovery) ────────────────
     lsf_cfg = {
         "type": "log-based (train traces -> regex parsing -> LLM State Discovery FSM)",
-        "scope": "FSM stage only (not the synthesis / anomaly-detection pipeline)",
         "parse_mode": "regex",
         "train_traces": len(train_ids),
     }
@@ -730,7 +1014,7 @@ def main(argv=None) -> int:
     lsf_dir.mkdir(parents=True, exist_ok=True)
     lsf_cfg["artifacts_dir"] = str(lsf_dir)
     provider = logsynthfsm_provider()
-    if provider not in ("openai", "ollama"):
+    if provider not in ("openai", "ollama", "codex"):
         lsf_cfg["status"] = "blocked"
         lsf_cfg["blocked_reason"] = provider
         summary_rows.extend(summarize([], "LogSynthFSM", status="blocked",
@@ -745,12 +1029,18 @@ def main(argv=None) -> int:
             coverage = event_coverage(lsf_model, cases)
             summary_rows.extend(summarize(rows, "LogSynthFSM", build_time_s=round(lsf_build_s, 3),
                                           coverage=coverage,
-                                          extra={"log_to_code_accuracy": "N/A"}))
+                                          extra={"log_to_code_accuracy": "N/A",
+                                                 **model_size(lsf_model)}))
             lsf_cfg["build_time_s"] = round(lsf_build_s, 3)
             lsf_cfg["event_coverage"] = coverage
-            lsf_cfg["states"] = len(lsf_fsm.states)
-            lsf_cfg["transitions"] = len(lsf_fsm.transitions)
+            lsf_cfg.update(model_size(lsf_model))
             lsf_cfg["log_to_code"] = "N/A (no code-level output)"
+            if args.cv_logsynthfsm:
+                cv_builders["LogSynthFSM"] = lambda fold_train_ids, fold: build_logsynthfsm(
+                    traces, fold_train_ids,
+                    lsf_dir / "cv" / f"fold{fold:02d}", provider)[0]
+            else:
+                lsf_cfg["cross_validation"] = "skipped"
         except Exception as exc:  # noqa: BLE001
             lsf_cfg["status"] = "error"
             lsf_cfg["error"] = f"{type(exc).__name__}: {exc}"
@@ -759,9 +1049,6 @@ def main(argv=None) -> int:
     # ── FlexFringe (log-based, ALERGIA state-merging via real external binary) ──
     ffr_cfg = {
         "type": "log-based (train traces -> ALERGIA state-merging -> DFA)",
-        "tool": "tudelft-cda-lab/FlexFringe — cloned+built locally, not vendored in this"
-                " repo (same convention as PRINS/LogSynthFSM: clone into"
-                " eval/comparison/baselines/FlexFringe/ and build with cmake+make)",
         "train_traces": len(train_ids),
     }
     config["methods"]["FlexFringe"] = ffr_cfg
@@ -788,24 +1075,110 @@ def main(argv=None) -> int:
             coverage = event_coverage(ffr_model, cases)
             summary_rows.extend(summarize(rows, "FlexFringe", build_time_s=round(ffr_build_s, 3),
                                           coverage=coverage,
-                                          extra={"log_to_code_accuracy": "N/A"}))
+                                          extra={"log_to_code_accuracy": "N/A",
+                                                 **model_size(ffr_model)}))
             ffr_cfg["build_time_s"] = round(ffr_build_s, 3)
             ffr_cfg["event_coverage"] = coverage
-            ffr_cfg["states"] = len(ffr_model.states)
-            ffr_cfg["transitions"] = sum(len(v) for v in ffr_model.transitions.values())
+            ffr_cfg.update(model_size(ffr_model))
             ffr_cfg["log_to_code"] = "N/A (no code-level output)"
+            cv_builders["FlexFringe"] = lambda fold_train_ids, fold: build_flexfringe(
+                traces, fold_train_ids, ffr_dir / "cv" / f"fold{fold:02d}",
+                flexfringe_bin, flexfringe_ini)[0]
         except Exception as exc:  # noqa: BLE001
             ffr_cfg["status"] = "error"
             ffr_cfg["error"] = f"{type(exc).__name__}: {exc}"
             summary_rows.extend(summarize([], "FlexFringe", status="error"))
 
+    aalpy_package = AALPY_DIR / "aalpy" / "learning_algs"
+    aalpy_commit = (subprocess.run(
+        ["git", "-C", str(AALPY_DIR), "rev-parse", "HEAD"],
+        capture_output=True, text=True).stdout.strip() or NA) if AALPY_DIR.is_dir() else NA
+    for variant in ("RPNI", "EDSM", "Alergia"):
+        method = f"AALpy-{variant}"
+        cfg = {
+            "type": f"log-based (train traces -> {variant} -> "
+                    f"{'Markov chain' if variant == 'Alergia' else 'DFA'})",
+            "commit": aalpy_commit,
+            "train_traces": len(train_ids),
+            "training_data": (
+                "positive complete train sequences and negative strict prefixes"
+                if variant != "Alergia" else
+                "positive train sequences wrapped in <END> sentinels"),
+        }
+        config["methods"][method] = cfg
+        method_dir = args.out / method
+        cfg["artifacts_dir"] = str(method_dir)
+        if not aalpy_package.is_dir():
+            cfg["status"] = "blocked"
+            cfg["blocked_reason"] = f"AALpy package not found at {aalpy_package}"
+            summary_rows.extend(summarize([], method, status="blocked",
+                                          extra={"blocked_reason": cfg["blocked_reason"]}))
+            continue
+        try:
+            model, automaton, build_s, data_stats = build_aalpy(
+                traces, train_ids, variant, method_dir / "work")
+            cfg.update(data_stats)
+            rows = evaluate_model(method, model, cases)
+            per_execution_rows.extend(rows)
+            coverage = event_coverage(model, cases)
+            summary_rows.extend(summarize(rows, method, build_time_s=round(build_s, 6),
+                                          coverage=coverage,
+                                          extra={"log_to_code_accuracy": "N/A",
+                                                 **model_size(model)}))
+            cfg["build_time_s"] = round(build_s, 6)
+            cfg["event_coverage"] = coverage
+            cfg.update(model_size(model))
+            cfg["log_to_code"] = "N/A (no code-level output)"
+            (method_dir / "model.dot").write_text(str(automaton), encoding="utf-8")
+            cv_builders[method] = (
+                lambda fold_train_ids, fold, _variant=variant, _dir=method_dir: build_aalpy(
+                    traces, fold_train_ids, _variant, _dir / "cv" / f"fold{fold:02d}")[0])
+        except Exception as exc:  # noqa: BLE001
+            cfg["status"] = "error"
+            cfg["error"] = f"{type(exc).__name__}: {exc}"
+            summary_rows.extend(summarize([], method, status="error"))
+
+    cv_fold_rows: list[dict] = []
+    if args.cv_folds and args.cv_folds > 1 and len(valid_ids) >= args.cv_folds:
+        folds = make_folds(valid_ids, args.cv_folds, args.cv_seed)
+        config["cross_validation"] = {
+            "k": args.cv_folds,
+            "seed": args.cv_seed,
+            "fold_sizes": [len(f) for f in folds],
+            "n_distinct_sequences": len(observed_sequences),
+            "methods": {},
+        }
+        for method, rebuild in cv_builders.items():
+            try:
+                pooled, per_fold, info = cross_validate(
+                    method, rebuild, traces, valid_ids, folds,
+                    curated_events=curated_events, max_attempts=args.max_attempts,
+                    mutation_limit=args.mutation_limit, mutants=not args.no_mutants)
+                summary_rows.append(pooled)
+                cv_fold_rows.extend(per_fold)
+                config["cross_validation"]["methods"][method] = info
+            except Exception as exc:  # noqa: BLE001
+                config["cross_validation"]["methods"][method] = {
+                    "status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        for method in config["methods"]:
+            if method not in cv_builders:
+                config["cross_validation"]["methods"].setdefault(
+                    method, {"status": config["methods"][method].get("status", "not run"),
+                             "reason": "no model was built, so there is nothing to retrain"})
+    else:
+        config["cross_validation"] = {
+            "status": "disabled",
+            "reason": f"--cv-folds={args.cv_folds} with {len(valid_ids)} valid traces",
+        }
+
     # ── speed comparison block ────────────────────────────────────────────
-    for method in ("cpg_rca", "PRINS", "LogSynthFSM", "FlexFringe"):
+    for method in config["methods"]:
         m_rows = [r for r in per_execution_rows if r["method"] == method]
         check_total = sum(float(r["check_time_s"]) for r in m_rows)
         build_time = config["methods"][method].get("build_time_s", NA)
         try:
-            build_time = round(float(build_time), 3)
+            build_time = float(build_time)
+            build_time = round(build_time, 3 if build_time >= 0.001 else 6)
         except (TypeError, ValueError):
             pass  # keep "cached" / NA as-is
         speed_row = {
@@ -815,6 +1188,8 @@ def main(argv=None) -> int:
             "build_time_s": build_time,
             "event_coverage": config["methods"][method].get("event_coverage", NA),
             "n_cases": len(m_rows),
+            "n_states": config["methods"][method].get("n_states", NA),
+            "n_transitions": config["methods"][method].get("n_transitions", NA),
             "check_time_total_s": round(check_total, 6),
             "check_time_mean_s": round(check_total / len(m_rows), 6) if m_rows else NA,
             "traces_per_second": round(len(m_rows) / check_total, 1) if check_total else NA,
@@ -823,6 +1198,21 @@ def main(argv=None) -> int:
                 if isinstance(config["methods"][method].get("log_to_code"), dict) else "N/A"),
         }
         summary_rows.append(speed_row)
+
+    reference = config["methods"].get(SIZE_REFERENCE, {})
+    ref_states = reference.get("n_states")
+    ref_transitions = reference.get("n_transitions")
+    config["model_size"] = {
+        "reference": SIZE_REFERENCE,
+        "reference_size": {"n_states": ref_states or NA, "n_transitions": ref_transitions or NA},
+    }
+    for row in summary_rows:
+        states = config["methods"].get(row["method"], {}).get("n_states")
+        transitions = config["methods"].get(row["method"], {}).get("n_transitions")
+        row["states_ratio"] = (round(states / ref_states, 2)
+                               if states is not None and ref_states else NA)
+        row["transitions_ratio"] = (round(transitions / ref_transitions, 2)
+                                    if transitions is not None and ref_transitions else NA)
 
     # ── write outputs ─────────────────────────────────────────────────────
     per_path = args.out / "per_execution.csv"
@@ -845,6 +1235,15 @@ def main(argv=None) -> int:
     print(f"wrote {per_path}")
     print(f"wrote {summary_path}")
     print(f"wrote {config_path}")
+
+    if cv_fold_rows:
+        cv_path = args.out / "cv_per_fold.csv"
+        cv_fields = list(dict.fromkeys(k for row in cv_fold_rows for k in row))
+        with open(cv_path, "w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=cv_fields, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(cv_fold_rows)
+        print(f"wrote {cv_path}")
     return 0
 
 

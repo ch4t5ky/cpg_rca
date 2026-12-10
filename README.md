@@ -190,26 +190,31 @@ python3 -m eval.compare coverage/old/coverage.json coverage/new/coverage.json   
 (протокол, метрики, запуск, выходы, текущие результаты). Кратко:
 
 `eval/comparison/run.py` compares the acceptance quality and speed of
-three behavioural-model builders on the synthetic test service
+four behavioural-model builders on the synthetic test service
 `services/retryservice` (CPG at `services/retryservice/export.dot`).
 
 Everything the comparison needs lives under `eval/comparison/`:
 
 ```
 eval/comparison/
-├── run.py                 # single entry point (this experiment)
-├── metrics.py             # acceptance-quality metrics (unit-tested)
+├── run.py                 # single entry point (accuracy, model size, CV)
+├── scalability.py         # duplication-factor study (time vs. log volume)
+├── metrics.py             # acceptance-quality metrics + CV aggregation (unit-tested)
+├── oracle.py              # source-derived trace oracle + negative-trace generator
+├── log_metrics.py         # input-log adequacy metrics (LDS, Good-Turing coverage)
 ├── prins_train.py         # isolated-subprocess PRINS training
-├── invalid_traces.json    # independently labelled invalid traces
+├── invalid_traces.json    # curated independently labelled invalid traces
 ├── data/fixture_data/     # train/test executions + hidden call-site oracle
-├── baselines/             # the competitor methods, vendored as-is
+├── baselines/             # competitor packages and adapters
 │   ├── PRINS/             #   PRINS replication package (MINT inside)
 │   ├── LogSynthFSM-KDD-2026/  # LogSynthFSM package
+│   ├── FlexFringe/        #   FlexFringe clone (cmake + make)
 │   ├── prins_data.py      #   log loading/canonicalization helpers
 │   └── train_prins.py     #   PRINS training for dataset/re3ob incidents
 └── reports/               # generated results
-    └── full/              #   per_execution.csv, summary.csv, config.json
-                           #   + cpg_rca/, PRINS/, LogSynthFSM/ artifact folders
+    ├── full/              #   per_execution.csv, summary.csv, cv_per_fold.csv,
+    │                      #   config.json + one artifact folder per method
+    └── scalability/       #   scalability.csv, config.json
 ```
 
 - **cpg_rca** — FSM built from the source-code CPG (`builder.py` offline pipeline);
@@ -223,7 +228,9 @@ eval/comparison/
   `docker run -d -p 11434:11434 ollama/ollama` + `ollama pull <model>`);
   when none is available it is reported as `blocked` — no substitute
   implementation is used. The model name is taken from `OLLAMA_MODEL`
-  (default `llama3.1`).
+  (default `llama3.1`);
+- **FlexFringe** — DFA inferred by ALERGIA state merging, run through the real
+  C++ binary in `baselines/FlexFringe/`.
 
 Protocol guarantees (see `config.json` of each run for versions, split, seeds):
 
@@ -235,8 +242,8 @@ Protocol guarantees (see `config.json` of each run for versions, split, seeds):
   *every* event from an initial state and ends in an accepting/terminal state —
   no skipping. For LogSynthFSM (whose states carry no flags) start = states
   without incoming transitions, terminal = states without outgoing ones;
-- invalid traces (`eval/comparison/invalid_traces.json`) are labelled from the
-  source-code semantics of `retry_service.py`, never from any evaluated FSM;
+- invalid traces include six curated cases and, by default, 235 mutation-generated cases;
+  both are labelled from `retry_service.py`, never from an evaluated FSM.
   `retry budget exhausted` (ERROR) is a *valid* terminal scenario;
 - cpg_rca events are normalized at the matching layer with
   `src/online/trie_matcher.normalize_text` — the same policy the online/runtime
@@ -250,46 +257,15 @@ independently labelled invalid traces), Balanced Accuracy = (R+S)/2 on the
 `combined` block, separate Recall_valid for `known` (scenarios present in train)
 and `heldout` (test-only) groups, event coverage, build time, per-trace check
 time, and log-to-code matching accuracy of cpg_rca against the hidden call-site
-oracle (`oracle_events.jsonl`; N/A for the log-based methods).
+oracle (`oracle_events.jsonl`; N/A for the log-based methods). Additional
+measurements cover model size, 10-fold CV, input-log adequacy and build-time
+scalability as log volume grows. CV measures stability on this fixture;
+the scenario-level `valid_heldout` split tests generalization.
 
 ```bash
-python eval/comparison/run.py --retrain-prins    # comparison run (writes reports/full/)
-python -m pytest tests/ -q                         # unit tests (incl. metrics)
+python eval/comparison/run.py --retrain-prins    # comparison run (writes reports/local/full/)
+python eval/comparison/scalability.py            # duplication-factor study
+python -m pytest tests/ -q                         # unit tests (incl. metrics, oracle)
 ```
 
-Outputs (per run, default `eval/comparison/reports/full/`):
-`per_execution.csv` (method, case_id, ground truth, decision, events processed,
-reject reason, check time), `summary.csv` (metric blocks with
-numerators/denominators plus a `speed` block), `config.json` (environment,
-split, seeds, per-method parameters and statuses), plus per-method artifact
-folders: `cpg_rca/` (`trie.json`, `fsm.json` — the built model),
-`PRINS/` (`prins_retryservice.pkl` + `.meta.json`, `vocab.json` — message→id
-mapping, `prins_work/` — MINT inputs/outputs), `LogSynthFSM/`
-(`logsynthfsm_work/` with parsed events and FSM CSVs when a provider is
-available).
-
-Latest results (RetryService, 80 valid + 6 invalid traces):
-
-Quality (balanced accuracy on the `combined` block):
-
-| Method | Recall_valid all | known | heldout | Specificity_invalid | BA |
-|---|---|---|---|---|---|
-| cpg_rca | 1.00 | 1.00 | 1.00 | 0.833 (5/6) | 0.917 |
-| PRINS (k=2, u=1) | 0.75 | 1.00 | 0.50 | 1.00 (6/6) | 0.875 |
-| LogSynthFSM (FSM-stage, ollama llama3.2:3b) | 0.75 | 1.00 | 0.50 | 1.00 (6/6) | 0.875 |
-
-Speed (`speed` block of `summary.csv`):
-
-| Method | Build, s | Check total, s | Check mean, s | Traces/s |
-|---|---|---|---|---|
-| cpg_rca | ~9.1 | ~0.0023 | ~2.6e-5 | ~3.8e4 |
-| PRINS | ~0.9–1.2 | ~0.0002 | ~2e-6 | ~2.4–4.3e5 |
-| LogSynthFSM | ~82 | ~0.004 | ~4.8e-5 | ~2.1e4 |
-
-Note on evaluation fairness: cpg_rca templates extracted from the CPG have
-punctuation removed, so acceptance checking normalizes events with the same
-online-stage policy (`trie_matcher.normalize_text`) before matching. Matching
-raw events against the raw FSM instead collapses cpg_rca's recall to 0.25
-(every retry trace dies on the punctuation-bearing event) while leaving PRINS
-unchanged — a matching-layer artifact, not a model-quality difference.
-
+Outputs default to `eval/comparison/reports/local/full/` (ignored by Git).
