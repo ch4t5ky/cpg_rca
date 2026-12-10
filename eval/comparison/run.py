@@ -1,6 +1,7 @@
 """Unified acceptance-quality experiment on RetryService.
 
-Methods: cpg_rca (source CPG), PRINS, LogSynthFSM, and FlexFringe (train logs).
+Methods: cpg_rca (source CPG), PRINS, LogSynthFSM, FlexFringe, and AALpy
+RPNI/EDSM/Alergia (train logs).
 The fixture in ``data/fixture_data`` contains executions, logs, and a hidden
 call-site oracle. Regenerate it with
 ``python services/retryservice/retry_service.py --repetitions 20``.
@@ -17,12 +18,12 @@ Protocol
   in ``oracle.py``; their labels do not come from an evaluated FSM.
 * Cross-validation retrains log-based methods on each fold's complement.
   cpg_rca uses the same source-derived model in every fold.
-* LogSynthFSM evaluates its parsing and State Discovery FSM stage. It requires
-  an LLM provider; without one it is reported as blocked.
+* LogSynthFSM evaluates its parsing and State Discovery FSM stage. It uses a
+  fresh Codex CLI session per request by default; OPENAI/Ollama are optional.
 
 Outputs (into --out, default eval/comparison/reports/local/full):
     per_execution.csv, summary.csv, cv_per_fold.csv, config.json
-    cpg_rca/, PRINS/, LogSynthFSM/, FlexFringe/ model artifacts
+    cpg_rca/, PRINS/, LogSynthFSM/, FlexFringe/, AALpy-*/ model artifacts
 
 Usage:
     python eval/comparison/run.py
@@ -38,6 +39,7 @@ import os
 import pickle
 import platform
 import random
+import shutil
 import subprocess
 import sys
 import time
@@ -52,9 +54,10 @@ REPO_ROOT = PACKAGE_DIR.parent.parent                   # repo root
 BASELINES_DIR = PACKAGE_DIR / "baselines"
 PRINS_PKG_DIR = BASELINES_DIR / "PRINS" / "PRINS"
 LOGSYNTH_DIR = BASELINES_DIR / "LogSynthFSM-KDD-2026"
+AALPY_DIR = BASELINES_DIR / "AALpy"
 
 for extra in (str(PRINS_PKG_DIR), str(REPO_ROOT), str(LOGSYNTH_DIR), str(BASELINES_DIR),
-              ):
+              str(AALPY_DIR)):
     if extra not in sys.path:
         sys.path.insert(0, extra)
 
@@ -330,14 +333,25 @@ def build_prins(traces: dict[str, list[dict]], train_ids: list[str], work_dir: P
 
 
 def logsynthfsm_provider() -> str:
-    """Return the LLM provider name when available, else ''."""
+    """Return the configured LLM provider or a concrete blocking reason."""
     try:
         import urllib.request
 
         from logsynthfsm.llm.local_models import OllamaClient
     except Exception as exc:  # pragma: no cover - environment dependent
         return f"logsynthfsm package not importable: {type(exc).__name__}: {exc}"
-    if os.environ.get("OPENAI_API_KEY"):
+    requested = os.environ.get("LOGSYNTHFSM_PROVIDER", "codex").lower()
+    if requested == "codex":
+        return "codex" if shutil.which("codex") else "codex CLI is not on PATH"
+    if requested not in ("auto", "openai", "ollama"):
+        return f"unsupported LOGSYNTHFSM_PROVIDER={requested!r}"
+    if requested == "openai":
+        return "openai" if os.environ.get("OPENAI_API_KEY") else "OPENAI_API_KEY is not set"
+    if requested == "ollama":
+        provider = "ollama"
+    else:
+        provider = "auto"
+    if provider == "auto" and os.environ.get("OPENAI_API_KEY"):
         return "openai"
     base = getattr(OllamaClient, "base_url", None) or "http://localhost:11434"
     try:
@@ -430,7 +444,11 @@ def build_logsynthfsm(traces: dict[str, list[dict]], train_ids: list[str],
     events_path = work_dir / "retryservice_parsed_events.csv"
     write_events_csv(events, events_path)
 
-    client = build_llm_client(provider)
+    if provider == "codex":
+        from eval.comparison.codex_client import CodexClient
+        client = CodexClient()
+    else:
+        client = build_llm_client(provider)
     agent = LLMStateDiscoveryAgent(client)
     started = time.perf_counter()
     fsm = agent.discover_from_csv(events_path)
@@ -522,6 +540,101 @@ def build_flexfringe(traces: dict[str, list[dict]], train_ids: list[str],
 
     ff_json = json.loads((work_dir / "model.final.json").read_text(encoding="utf-8"))
     return FlexFringeModel(ff_json, vocab), build_s
+
+
+AALPY_END = "<END>"
+
+
+def train_sequences(traces: dict[str, list[dict]], train_ids: list[str]) -> set[tuple[str, ...]]:
+    """Distinct normalized sequences from the training executions."""
+    return {
+        tuple(canon(e["message"]) for e in sorted(traces[eid], key=lambda x: x["event_index"]))
+        for eid in train_ids
+    }
+
+
+class AalpyDfaModel:
+    """Full-acceptance adapter for AALpy RPNI and EDSM DFAs."""
+
+    def __init__(self, dfa):
+        self.dfa = dfa
+        self.alphabet = set(dfa.get_input_alphabet())
+
+    def size(self) -> tuple[int, int]:
+        return len(self.dfa.states), sum(len(s.transitions) for s in self.dfa.states)
+
+    def alphabet_covers(self, event: str) -> bool:
+        return canon(event) in self.alphabet
+
+    def check(self, events: list[str]) -> tuple[bool, int, str]:
+        state = self.dfa.initial_state
+        for index, event in enumerate(events, start=1):
+            message = canon(event)
+            if message not in state.transitions:
+                reason = "unknown_event" if message not in self.alphabet else "no_matching_transition"
+                return False, index - 1, reason
+            state = state.transitions[message]
+        return (True, len(events), "") if state.is_accepting else (False, len(events), "not_terminal_state")
+
+
+class AalpyMcModel:
+    """Full-acceptance adapter for AALpy Alergia's Markov chain."""
+
+    def __init__(self, mc):
+        self.mc = mc
+        self.alphabet = {s.output for s in mc.states} - {AALPY_END}
+
+    def size(self) -> tuple[int, int]:
+        return len(self.mc.states), sum(len(s.transitions) for s in self.mc.states)
+
+    def alphabet_covers(self, event: str) -> bool:
+        return canon(event) in self.alphabet
+
+    @staticmethod
+    def _successors(states: set, output: str) -> set:
+        return {nxt for state in states for nxt, prob in state.transitions
+                if prob > 0 and nxt.output == output}
+
+    def check(self, events: list[str]) -> tuple[bool, int, str]:
+        current = {self.mc.initial_state}
+        for index, event in enumerate(events, start=1):
+            message = canon(event)
+            current = self._successors(current, message)
+            if not current:
+                reason = "unknown_event" if message not in self.alphabet else "no_matching_transition"
+                return False, index - 1, reason
+        return (True, len(events), "") if self._successors(current, AALPY_END) else (
+            False, len(events), "not_terminal_state")
+
+
+def build_aalpy(traces: dict[str, list[dict]], train_ids: list[str], variant: str,
+                work_dir: Path):
+    """Learn from train traces only; prefix labels encode full acceptance."""
+    from aalpy.learning_algs import run_Alergia, run_EDSM, run_RPNI
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    positives = train_sequences(traces, train_ids)
+    if variant == "Alergia":
+        data = [[AALPY_END, *seq, AALPY_END] for seq in sorted(positives)]
+        (work_dir / "train.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        started = time.perf_counter()
+        automaton = run_Alergia(data, automaton_type="mc", eps=0.05, print_info=False)
+        return AalpyMcModel(automaton), automaton, time.perf_counter() - started, {
+            "positive_sequences": len(positives)}
+
+    prefixes = {seq[:i] for seq in positives for i in range(len(seq))} - positives
+    data = [[seq, True] for seq in sorted(positives)] + [[seq, False] for seq in sorted(prefixes)]
+    (work_dir / "train.json").write_text(
+        json.dumps([[list(seq), label] for seq, label in data], ensure_ascii=False, indent=2),
+        encoding="utf-8")
+    learner = {"RPNI": run_RPNI, "EDSM": run_EDSM}[variant]
+    started = time.perf_counter()
+    automaton = learner(data, "dfa", print_info=False)
+    build_s = time.perf_counter() - started
+    if automaton is None:
+        raise RuntimeError(f"AALpy {variant} rejected the training data")
+    return AalpyDfaModel(automaton), automaton, build_s, {
+        "positive_sequences": len(positives), "negative_prefixes": len(prefixes)}
 
 
 
@@ -901,7 +1014,7 @@ def main(argv=None) -> int:
     lsf_dir.mkdir(parents=True, exist_ok=True)
     lsf_cfg["artifacts_dir"] = str(lsf_dir)
     provider = logsynthfsm_provider()
-    if provider not in ("openai", "ollama"):
+    if provider not in ("openai", "ollama", "codex"):
         lsf_cfg["status"] = "blocked"
         lsf_cfg["blocked_reason"] = provider
         summary_rows.extend(summarize([], "LogSynthFSM", status="blocked",
@@ -975,6 +1088,55 @@ def main(argv=None) -> int:
             ffr_cfg["status"] = "error"
             ffr_cfg["error"] = f"{type(exc).__name__}: {exc}"
             summary_rows.extend(summarize([], "FlexFringe", status="error"))
+
+    aalpy_package = AALPY_DIR / "aalpy" / "learning_algs"
+    aalpy_commit = (subprocess.run(
+        ["git", "-C", str(AALPY_DIR), "rev-parse", "HEAD"],
+        capture_output=True, text=True).stdout.strip() or NA) if AALPY_DIR.is_dir() else NA
+    for variant in ("RPNI", "EDSM", "Alergia"):
+        method = f"AALpy-{variant}"
+        cfg = {
+            "type": f"log-based (train traces -> {variant} -> "
+                    f"{'Markov chain' if variant == 'Alergia' else 'DFA'})",
+            "commit": aalpy_commit,
+            "train_traces": len(train_ids),
+            "training_data": (
+                "positive complete train sequences and negative strict prefixes"
+                if variant != "Alergia" else
+                "positive train sequences wrapped in <END> sentinels"),
+        }
+        config["methods"][method] = cfg
+        method_dir = args.out / method
+        cfg["artifacts_dir"] = str(method_dir)
+        if not aalpy_package.is_dir():
+            cfg["status"] = "blocked"
+            cfg["blocked_reason"] = f"AALpy package not found at {aalpy_package}"
+            summary_rows.extend(summarize([], method, status="blocked",
+                                          extra={"blocked_reason": cfg["blocked_reason"]}))
+            continue
+        try:
+            model, automaton, build_s, data_stats = build_aalpy(
+                traces, train_ids, variant, method_dir / "work")
+            cfg.update(data_stats)
+            rows = evaluate_model(method, model, cases)
+            per_execution_rows.extend(rows)
+            coverage = event_coverage(model, cases)
+            summary_rows.extend(summarize(rows, method, build_time_s=round(build_s, 6),
+                                          coverage=coverage,
+                                          extra={"log_to_code_accuracy": "N/A",
+                                                 **model_size(model)}))
+            cfg["build_time_s"] = round(build_s, 6)
+            cfg["event_coverage"] = coverage
+            cfg.update(model_size(model))
+            cfg["log_to_code"] = "N/A (no code-level output)"
+            (method_dir / "model.dot").write_text(str(automaton), encoding="utf-8")
+            cv_builders[method] = (
+                lambda fold_train_ids, fold, _variant=variant, _dir=method_dir: build_aalpy(
+                    traces, fold_train_ids, _variant, _dir / "cv" / f"fold{fold:02d}")[0])
+        except Exception as exc:  # noqa: BLE001
+            cfg["status"] = "error"
+            cfg["error"] = f"{type(exc).__name__}: {exc}"
+            summary_rows.extend(summarize([], method, status="error"))
 
     cv_fold_rows: list[dict] = []
     if args.cv_folds and args.cv_folds > 1 and len(valid_ids) >= args.cv_folds:

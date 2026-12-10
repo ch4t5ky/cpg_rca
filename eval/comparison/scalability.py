@@ -19,9 +19,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from eval.comparison.metrics import NA  # noqa: E402
 from eval.comparison.run import (  # noqa: E402
+    AALPY_DIR,
     BASELINES_DIR,
     PRINS_PKG_DIR,
     REPO_ROOT as RUN_REPO_ROOT,
+    build_aalpy,
     build_flexfringe,
     build_prins,
     build_cpg_rca,
@@ -29,7 +31,7 @@ from eval.comparison.run import (  # noqa: E402
     model_size,
 )
 
-LOG_BASED = ("PRINS", "FlexFringe")
+LOG_BASED = ("PRINS", "FlexFringe", "AALpy-RPNI", "AALpy-EDSM", "AALpy-Alergia")
 ALL_METHODS = ("cpg_rca", *LOG_BASED)
 DEFAULT_FACTORS = (1, 2, 4, 8, 16, 32)
 
@@ -63,6 +65,9 @@ def measure(method: str, traces, train_ids, work_dir: Path, args) -> dict:
             traces, train_ids, work_dir,
             BASELINES_DIR / "FlexFringe" / "flexfringe",
             BASELINES_DIR / "FlexFringe" / "ini" / "alergia.ini")
+    elif method.startswith("AALpy-"):
+        model, _automaton, build_s, _stats = build_aalpy(
+            traces, train_ids, method.split("-", 1)[1], work_dir)
     elif method == "PRINS":
         model, build_s = build_prins(
             traces, train_ids, work_dir / "prins_work",
@@ -80,6 +85,8 @@ def blocked_reason(method: str) -> str | None:
         return f"PRINS replication package not found at {PRINS_PKG_DIR}"
     if method == "FlexFringe" and not (BASELINES_DIR / "FlexFringe" / "flexfringe").is_file():
         return f"flexfringe binary not found at {BASELINES_DIR / 'FlexFringe' / 'flexfringe'}"
+    if method.startswith("AALpy-") and not (AALPY_DIR / "aalpy" / "learning_algs").is_dir():
+        return f"AALpy package not found at {AALPY_DIR}"
     return None
 
 
