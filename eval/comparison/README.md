@@ -32,6 +32,13 @@ python -m pytest tests/test_comparison_*.py -q
 
 Параметры запуска: `python eval/comparison/run.py --help` и `python eval/comparison/scalability.py --help`. По умолчанию отчёты пишутся в `eval/comparison/reports/local/` и не отслеживаются Git. Исторический отчёт сохранён в `eval/comparison/reports/full/`.
 
+Построить графики по любому каталогу отчета:
+
+```bash
+python eval/comparison/plot_results.py
+python eval/comparison/plot_results.py --reports-dir eval/comparison/reports/local
+```
+
 Для PRINS требуется его пакет в `baselines/PRINS/` и JDK; для LogSynthFSM — пакет в `baselines/LogSynthFSM-KDD-2026/`; для FlexFringe — собранный бинарный файл в `baselines/FlexFringe/`; для AALpy — локальный клон в `baselines/AALpy/`. Если метод недоступен, причина указывается в `config.json` со статусом `blocked`.
 
 `summary.csv` содержит метрики по группам трасс, `per_execution.csv` — решения для отдельных трасс, `cv_per_fold.csv` — результаты CV, `config.json` — параметры запуска и метрики входных логов (LDS, Good–Turing coverage). Для эксперимента на масштабируемость используются `scalability.csv` и отдельный `config.json`.
