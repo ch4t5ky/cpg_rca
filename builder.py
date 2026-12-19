@@ -105,6 +105,7 @@ def serialize_flow(flow_result) -> dict:
         "cycle_warnings": flow_result.cycle_warnings,
         "max_depth_reached": flow_result.max_depth_reached,
         "entrypoint_resolution": flow_result.entrypoint_resolution,
+        "dispatch_diagnostics": flow_result.dispatch_diagnostics,
         "external_calls": [asdict(call) for call in flow_result.external_calls],
         "methods": {
             f"{method_name}": {
