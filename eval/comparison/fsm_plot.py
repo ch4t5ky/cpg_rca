@@ -137,7 +137,7 @@ def plot_models(reports, sizes, *, accent, ink):
 
     cpg_events, baseline_events = map(alphabet, models)
     unique = set(cpg_events) - set(baseline_events)
-    event_codes = {name: f"E{i}" for i, name in enumerate(dict.fromkeys([*cpg_events, *baseline_events]), 1)}
+    event_codes = {name: f"L{i}" for i, name in enumerate(dict.fromkeys([*cpg_events, *baseline_events]), 1)}
     graphs = [layout(model, event_codes, unique, executable=executable, accent=accent) for model in models]
     bounds = [list(map(float, graph["bb"].split(","))) for graph in graphs]
     width = max(right for _, _, right, _ in bounds) + 10
