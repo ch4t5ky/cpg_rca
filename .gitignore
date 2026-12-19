@@ -7,6 +7,7 @@ output/
 eval/comparison/reports/local/
 eval/comparison/baselines/AALpy/
 eval/comparison/baselines/FlexFringe/
+.pilot-rq/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

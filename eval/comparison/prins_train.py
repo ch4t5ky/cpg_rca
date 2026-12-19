@@ -36,6 +36,7 @@ def main() -> int:
         int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]),
     )
 
+    preparation_started = time.perf_counter()
     executions = {}
     for line in (fixture / "executions.jsonl").read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
@@ -74,6 +75,7 @@ def main() -> int:
             })
         l_vectors[exec_id] = entries
 
+    data_preparation_s = time.perf_counter() - preparation_started
     from src.main.PRINS import PRINS
 
     started = time.perf_counter()
@@ -91,7 +93,7 @@ def main() -> int:
     out_pkl.parent.mkdir(parents=True, exist_ok=True)
     with open(out_pkl, "wb") as fh:
         pickle.dump({"dfa": dfa_sys, "vocab": vocab}, fh)
-    meta = {"build_time_s": build_s, "train_traces": len(train_ids),
+    meta = {"build_time_s": build_s, "data_preparation_s": data_preparation_s, "train_traces": len(train_ids),
             "k": k, "u": u, "mint_timeout_s": mint_timeout}
     Path(str(out_pkl) + ".meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"PRINS trained: {len(train_ids)} traces, build_time_s={build_s:.3f}")

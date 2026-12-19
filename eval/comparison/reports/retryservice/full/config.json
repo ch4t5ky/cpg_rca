@@ -1,0 +1,251 @@
+{
+  "started_utc": "2026-12-19T11:12:54.352212+00:00",
+  "variant": "full",
+  "python": "3.12.16 (main, Nov 11 2026, 00:15:59) [Clang 23.1.3 ]",
+  "platform": "Linux-6.8.0-149-generic-x86_64-with-glibc2.35",
+  "java": "openjdk version \"11.0.26\" 2025-01-21 LTS",
+  "fixture": "eval/comparison/data/fixture_data",
+  "service_cpg": "services/retryservice/export.dot",
+  "split": {
+    "train": [
+      "immediate_success",
+      "one_retry_success"
+    ],
+    "test": [
+      "retry_exhausted",
+      "two_retries_success"
+    ]
+  },
+  "seeds": {
+    "prins_max_traces_sample": 42,
+    "cv_fold_partition": 42
+  },
+  "invalid_traces": {
+    "curated": {
+      "n": 6
+    },
+    "mutants": {
+      "n": 235,
+      "limit": null,
+      "enabled": true
+    },
+    "oracle": {
+      "max_attempts": 3
+    }
+  },
+  "cross_validation": {
+    "k": 10,
+    "seed": 42,
+    "fold_sizes": [
+      8,
+      8,
+      8,
+      8,
+      8,
+      8,
+      8,
+      8,
+      8,
+      8
+    ],
+    "n_distinct_sequences": 4,
+    "methods": {
+      "cpg_rca": {
+        "folds": 10,
+        "mean_build_time_s": 1e-06,
+        "mean_n_states": 10.0,
+        "mean_n_transitions": 14.0,
+        "mutants_enabled": true
+      },
+      "PRINS": {
+        "folds": 10,
+        "mean_build_time_s": 2.061713,
+        "mean_n_states": 7.0,
+        "mean_n_transitions": 7.0,
+        "mutants_enabled": true
+      },
+      "LogSynthFSM": {
+        "folds": 10,
+        "mean_build_time_s": 28.822159,
+        "mean_n_states": 6.0,
+        "mean_n_transitions": 7.0,
+        "mutants_enabled": true
+      },
+      "FlexFringe": {
+        "folds": 10,
+        "mean_build_time_s": 0.010762,
+        "mean_n_states": 9.0,
+        "mean_n_transitions": 11.0,
+        "mutants_enabled": true
+      },
+      "AALpy-RPNI": {
+        "folds": 10,
+        "mean_build_time_s": 0.002642,
+        "mean_n_states": 2.0,
+        "mean_n_transitions": 6.0,
+        "mutants_enabled": true
+      },
+      "AALpy-EDSM": {
+        "folds": 10,
+        "mean_build_time_s": 0.003209,
+        "mean_n_states": 2.0,
+        "mean_n_transitions": 6.0,
+        "mutants_enabled": true
+      },
+      "AALpy-Alergia": {
+        "folds": 10,
+        "mean_build_time_s": 0.00281,
+        "mean_n_states": 7.0,
+        "mean_n_transitions": 9.0,
+        "mutants_enabled": true
+      }
+    }
+  },
+  "input_logs": {
+    "n_logs": 80,
+    "n_entries": 520,
+    "n_templates": 6,
+    "n_components": 1,
+    "n_distinct_sequences": 4,
+    "k": 2,
+    "lds": {
+      "templates": {
+        "value": 0.025316,
+        "unique_C": 3,
+        "N": 80
+      },
+      "ktails": {
+        "value": 0.025316,
+        "unique_C": 3,
+        "N": 80
+      },
+      "sequences": {
+        "value": 0.037975,
+        "unique_C": 4,
+        "N": 80
+      },
+      "components": {
+        "value": 0.0,
+        "unique_C": 1,
+        "N": 80
+      }
+    },
+    "gt_coverage": {
+      "sequences": {
+        "value": 1.0,
+        "distinct_types": 4,
+        "singleton_types": 0,
+        "observations": 80
+      },
+      "ktails": {
+        "value": 1.0,
+        "distinct_types": 9,
+        "singleton_types": 0,
+        "observations": 600
+      }
+    }
+  },
+  "methods": {
+    "cpg_rca": {
+      "type": "code-based (CPG -> semantic flow -> FSM)",
+      "flow_max_depth": 5,
+      "flow_max_paths": 50,
+      "arguments": {
+        "max_attempts": 3
+      },
+      "build_time_s": 41.277,
+      "event_coverage": 1.0,
+      "n_states": 10,
+      "n_transitions": 14,
+      "log_to_code": {
+        "events_with_oracle": 520,
+        "matched_to_call_site": 520,
+        "line_correct": 520,
+        "accuracy": 1.0
+      }
+    },
+    "PRINS": {
+      "type": "log-based (train traces -> MINT -> hybrid determinization)",
+      "k": 2,
+      "u": 1,
+      "mint_timeout_s": 300,
+      "ignore_values": true,
+      "train_traces": 40,
+      "build_time_s": 1.1067841650001355,
+      "event_coverage": 0.833333,
+      "n_states": 5,
+      "n_transitions": 5,
+      "log_to_code": "N/A (no code-level output)"
+    },
+    "LogSynthFSM": {
+      "type": "log-based (train traces -> regex parsing -> LLM State Discovery FSM)",
+      "parse_mode": "regex",
+      "train_traces": 40,
+      "artifacts_dir": "eval/comparison/reports/local/stage2/full_with_logsynthfsm/LogSynthFSM",
+      "provider": "codex",
+      "build_time_s": 27.215,
+      "event_coverage": 0.833333,
+      "n_states": 5,
+      "n_transitions": 5,
+      "log_to_code": "N/A (no code-level output)"
+    },
+    "FlexFringe": {
+      "type": "log-based (train traces -> ALERGIA state-merging -> DFA)",
+      "train_traces": 40,
+      "artifacts_dir": "eval/comparison/reports/local/stage2/full_with_logsynthfsm/FlexFringe",
+      "build_time_s": 0.007,
+      "event_coverage": 0.833333,
+      "n_states": 7,
+      "n_transitions": 7,
+      "log_to_code": "N/A (no code-level output)"
+    },
+    "AALpy-RPNI": {
+      "type": "log-based (train traces -> RPNI -> DFA)",
+      "commit": "207c865598b45406b93f9cf60848729eca543de6",
+      "train_traces": 40,
+      "training_data": "positive complete train sequences and negative strict prefixes",
+      "artifacts_dir": "eval/comparison/reports/local/stage2/full_with_logsynthfsm/AALpy-RPNI",
+      "positive_sequences": 2,
+      "negative_prefixes": 7,
+      "build_time_s": 0.000218,
+      "event_coverage": 0.833333,
+      "n_states": 2,
+      "n_transitions": 5,
+      "log_to_code": "N/A (no code-level output)"
+    },
+    "AALpy-EDSM": {
+      "type": "log-based (train traces -> EDSM -> DFA)",
+      "commit": "207c865598b45406b93f9cf60848729eca543de6",
+      "train_traces": 40,
+      "training_data": "positive complete train sequences and negative strict prefixes",
+      "artifacts_dir": "eval/comparison/reports/local/stage2/full_with_logsynthfsm/AALpy-EDSM",
+      "positive_sequences": 2,
+      "negative_prefixes": 7,
+      "build_time_s": 0.001064,
+      "event_coverage": 0.833333,
+      "n_states": 2,
+      "n_transitions": 5,
+      "log_to_code": "N/A (no code-level output)"
+    },
+    "AALpy-Alergia": {
+      "type": "log-based (train traces -> Alergia -> Markov chain)",
+      "commit": "207c865598b45406b93f9cf60848729eca543de6",
+      "train_traces": 40,
+      "training_data": "positive train sequences wrapped in <END> sentinels",
+      "artifacts_dir": "eval/comparison/reports/local/stage2/full_with_logsynthfsm/AALpy-Alergia",
+      "positive_sequences": 2,
+      "build_time_s": 0.000264,
+      "event_coverage": 0.833333,
+      "n_states": 6,
+      "n_transitions": 7,
+      "log_to_code": "N/A (no code-level output)"
+    }
+  },
+  "model_size": {
+    "reference": "cpg_rca",
+    "reference_size": {
+      "n_states": 10,
+      "n_transitions": 14
+    }
+  }
+}

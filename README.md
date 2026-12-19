@@ -212,9 +212,9 @@ eval/comparison/
 │   ├── prins_data.py      #   log loading/canonicalization helpers
 │   └── train_prins.py     #   PRINS training for dataset/re3ob incidents
 └── reports/               # generated results
-    ├── full/              #   per_execution.csv, summary.csv, cv_per_fold.csv,
-    │                      #   config.json + one artifact folder per method
-    └── scalability/       #   scalability.csv, config.json
+    ├── retryservice/full/ #   current RetryService report: summaries, CV,
+    │                      #   figures, tables and model artifacts
+    └── local/             #   ignored outputs from local runs
 ```
 
 - **cpg_rca** — FSM built from the source-code CPG (`builder.py` offline pipeline);
@@ -263,9 +263,10 @@ scalability as log volume grows. CV measures stability on this fixture;
 the scenario-level `valid_heldout` split tests generalization.
 
 ```bash
-python eval/comparison/run.py --retrain-prins    # comparison run (writes reports/local/full/)
+python eval/comparison/run.py --retrain-prins    # comparison run (writes reports/local/)
 python eval/comparison/scalability.py            # duplication-factor study
 python -m pytest tests/ -q                         # unit tests (incl. metrics, oracle)
 ```
 
-Outputs default to `eval/comparison/reports/local/full/` (ignored by Git).
+The saved RetryService report is in `eval/comparison/reports/retryservice/full/`.
+Local runs write to `eval/comparison/reports/local/` (ignored by Git).
