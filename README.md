@@ -214,6 +214,7 @@ eval/comparison/
 └── reports/               # generated results
     ├── retryservice/full/ #   current RetryService report: summaries, CV,
     │                      #   figures, tables and model artifacts
+    ├── retryservice/scalability/ # saved scalability benchmark results
     └── local/             #   ignored outputs from local runs
 ```
 

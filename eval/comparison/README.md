@@ -30,7 +30,7 @@ python eval/comparison/scalability.py
 python -m pytest tests/test_comparison_*.py -q
 ```
 
-Параметры запуска: `python eval/comparison/run.py --help` и `python eval/comparison/scalability.py --help`. По умолчанию отчёты пишутся в `eval/comparison/reports/local/` и не отслеживаются Git. Исторический отчёт сохранён в `eval/comparison/reports/full/`.
+Параметры запуска: `python eval/comparison/run.py --help` и `python eval/comparison/scalability.py --help`. По умолчанию отчёты пишутся в `eval/comparison/reports/local/` и не отслеживаются Git.
 
 Построить четыре рисунка для статьи (PDF, SVG и PNG 300 dpi) и пять таблиц (CSV и LaTeX). Для раскладки FSM нужен Graphviz `dot`.
 
@@ -48,4 +48,6 @@ python eval/comparison/plot_results.py --reports-dir eval/comparison/reports/loc
 [Рисунки](reports/retryservice/full/figures/) и [таблицы](reports/retryservice/full/tables/) строятся из сохранённых данных. В таблице specificity группы известных и неизвестных событий определены по алфавиту каждого метода.
 
 [Сводка по семи методам](reports/retryservice/full/summary.csv) и [10-fold CV](reports/retryservice/full/cv_per_fold.csv). Для воспроизведения основного прогона использованы `--retrain-prins --cv-logsynthfsm --cv-folds 10 --cv-seed 42 --max-attempts 3` и провайдер Codex для LogSynthFSM. [Конфигурация прогона](reports/retryservice/full/config.json).
+
+[Результаты масштабируемости](reports/retryservice/scalability/scalability.csv) и [сырые замеры](reports/retryservice/scalability/samples.csv) сохранены отдельно; Figure 3 показывает время построения модели при увеличении объёма обучающих логов.
 
