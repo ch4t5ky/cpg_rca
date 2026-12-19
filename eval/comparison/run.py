@@ -211,7 +211,11 @@ def resolve_entrypoint_id(graph, method_name: str = "execute") -> str:
     return str(candidates[0][0])
 
 
-def build_cpg_rca(dot_path: Path, out_dir: Path, clean_events: bool = True):
+def build_cpg_rca(
+    dot_path: Path, out_dir: Path, clean_events: bool = True, *,
+    arguments: dict[str, int] | None = None,
+    timings: dict[str, float] | None = None,
+):
     """Build (and time) the cpg_rca model from the service CPG."""
     import builder
     from src.offline.finite_state_machine import LogFlowExtractor
@@ -225,10 +229,14 @@ def build_cpg_rca(dot_path: Path, out_dir: Path, clean_events: bool = True):
 
     started = time.perf_counter()
     graph = builder.load_cpg(dot_path)
+    learning_started = time.perf_counter()
     templates, _root = builder.build_log_trie(graph, out_dir)
     entrypoint_id = resolve_entrypoint_id(graph)
-    flow = EntrypointFlow(graph, max_depth=5, max_paths=50).build(entrypoint_id)
+    flow = EntrypointFlow(graph, max_depth=5, max_paths=50).build(entrypoint_id, arguments=arguments)
     fsm = LogFlowExtractor(templates).extract(flow)
+    if timings is not None:
+        timings.update(data_preparation_s=learning_started - started,
+                       model_learning_s=time.perf_counter() - learning_started)
     payload = builder.serialize_fsm(fsm)
     build_s = time.perf_counter() - started
     return CpgRcaModel(payload, event_normalizer), payload, build_s, graph
@@ -301,7 +309,8 @@ def write_prins_fixture(traces: dict[str, list[dict]], train_ids: list[str],
 
 
 def build_prins(traces: dict[str, list[dict]], train_ids: list[str], work_dir: Path,
-                k: int, u: int, mint_timeout: int, prins_pkl: Path, repo_root: Path):
+                k: int, u: int, mint_timeout: int, prins_pkl: Path, repo_root: Path, *,
+                timings: dict[str, float] | None = None):
     """Train PRINS in an isolated subprocess and load the resulting DFA.
 
     A separate interpreter avoids the `src` package-name collision between
@@ -309,6 +318,7 @@ def build_prins(traces: dict[str, list[dict]], train_ids: list[str], work_dir: P
     otherwise makes the PRINS import order-dependent.
     """
     script = Path(__file__).with_name("prins_train.py")
+    preparation_started = time.perf_counter()
     work_dir.mkdir(parents=True, exist_ok=True)
     fixture = write_prins_fixture(traces, train_ids, work_dir / "fixture")
     train_ids_path = work_dir / "train_ids.json"
@@ -324,8 +334,11 @@ def build_prins(traces: dict[str, list[dict]], train_ids: list[str], work_dir: P
         raise RuntimeError(f"prins_train failed: {proc.stderr[-2000:] or proc.stdout[-2000:]}")
     with open(prins_pkl, "rb") as fh:
         cached = pickle.load(fh)
-    build_s = json.loads(Path(str(prins_pkl) + ".meta.json").read_text(encoding="utf-8"))["build_time_s"]
-    _ = started  # build_s is measured inside the subprocess (same machine)
+    metadata = json.loads(Path(str(prins_pkl) + ".meta.json").read_text(encoding="utf-8"))
+    build_s = metadata["build_time_s"]
+    if timings is not None:
+        timings.update(data_preparation_s=started - preparation_started + metadata["data_preparation_s"],
+                       model_learning_s=build_s)
     return PrinsModel(cached["dfa"], cached["vocab"]), build_s
 
 
@@ -505,8 +518,10 @@ class FlexFringeModel:
 
 
 def build_flexfringe(traces: dict[str, list[dict]], train_ids: list[str],
-                     work_dir: Path, flexfringe_bin: Path, ini_path: Path):
+                     work_dir: Path, flexfringe_bin: Path, ini_path: Path, *,
+                     timings: dict[str, float] | None = None):
     """Run the real FlexFringe binary (ALERGIA state-merging) on train traces"""
+    preparation_started = time.perf_counter()
     work_dir.mkdir(parents=True, exist_ok=True)
 
     vocab: dict[str, str] = {}
@@ -539,6 +554,8 @@ def build_flexfringe(traces: dict[str, list[dict]], train_ids: list[str],
         raise RuntimeError(f"flexfringe failed: {proc.stderr[-2000:] or proc.stdout[-2000:]}")
 
     ff_json = json.loads((work_dir / "model.final.json").read_text(encoding="utf-8"))
+    if timings is not None:
+        timings.update(data_preparation_s=started - preparation_started, model_learning_s=build_s)
     return FlexFringeModel(ff_json, vocab), build_s
 
 
@@ -608,10 +625,11 @@ class AalpyMcModel:
 
 
 def build_aalpy(traces: dict[str, list[dict]], train_ids: list[str], variant: str,
-                work_dir: Path):
+                work_dir: Path, *, timings: dict[str, float] | None = None):
     """Learn from train traces only; prefix labels encode full acceptance."""
     from aalpy.learning_algs import run_Alergia, run_EDSM, run_RPNI
 
+    preparation_started = time.perf_counter()
     work_dir.mkdir(parents=True, exist_ok=True)
     positives = train_sequences(traces, train_ids)
     if variant == "Alergia":
@@ -619,7 +637,10 @@ def build_aalpy(traces: dict[str, list[dict]], train_ids: list[str], variant: st
         (work_dir / "train.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         started = time.perf_counter()
         automaton = run_Alergia(data, automaton_type="mc", eps=0.05, print_info=False)
-        return AalpyMcModel(automaton), automaton, time.perf_counter() - started, {
+        build_s = time.perf_counter() - started
+        if timings is not None:
+            timings.update(data_preparation_s=started - preparation_started, model_learning_s=build_s)
+        return AalpyMcModel(automaton), automaton, build_s, {
             "positive_sequences": len(positives)}
 
     prefixes = {seq[:i] for seq in positives for i in range(len(seq))} - positives
@@ -631,6 +652,8 @@ def build_aalpy(traces: dict[str, list[dict]], train_ids: list[str], variant: st
     started = time.perf_counter()
     automaton = learner(data, "dfa", print_info=False)
     build_s = time.perf_counter() - started
+    if timings is not None:
+        timings.update(data_preparation_s=started - preparation_started, model_learning_s=build_s)
     if automaton is None:
         raise RuntimeError(f"AALpy {variant} rejected the training data")
     return AalpyDfaModel(automaton), automaton, build_s, {
@@ -889,14 +912,17 @@ def main(argv=None) -> int:
     )
 
     # ── cpg_rca ──────────────────────────────────────────────────────────
-    cpg_cfg = {"flow_max_depth": 5, "flow_max_paths": 50}
+    cpg_cfg = {
+        "flow_max_depth": 5, "flow_max_paths": 50,
+        "arguments": {"max_attempts": args.max_attempts},
+    }
     config["methods"]["cpg_rca"] = {"type": "code-based (CPG -> semantic flow -> FSM)", **cpg_cfg}
     cpg_dir = args.out / "cpg_rca"
     cpg_dir.mkdir(parents=True, exist_ok=True)
     cpg_cfg["artifacts_dir"] = str(cpg_dir)
     try:
         cpg_model, cpg_payload, cpg_build_s, cpg_graph = build_cpg_rca(
-            args.dot, cpg_dir, clean_events=True)
+            args.dot, cpg_dir, clean_events=True, arguments=cpg_cfg["arguments"])
         (cpg_dir / "fsm.json").write_text(
             json.dumps(cpg_payload, ensure_ascii=False, indent=2), encoding="utf-8")
         cpg_cfg["entrypoint_resolved"] = cpg_payload["entrypoint_full_name"]

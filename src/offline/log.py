@@ -67,7 +67,14 @@ STRING_RE = re.compile(r'["`\'](.*?)["`\']', re.DOTALL)
 # can start before them or run across them.
 _AFFIX = r"[\w-]*"
 PRINTF_SKIP_RE = re.compile(r"%[%n]")
+PYTHON_LOG_NAMES = {"debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log"}
+PYTHON_PERCENT_RE = re.compile(
+    r"(?P<esc>%%)|" + _AFFIX
+    + r"%(?:\([^)]+\))?[#0 +\-]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[hlL]?[diouxXeEfFgGcrsa]"
+    + _AFFIX
+)
 PLACEHOLDER_RES = {
+    "python-percent": PYTHON_PERCENT_RE,
     "printf": re.compile(
         _AFFIX
         + r"%(?:\d+\$)?[-#+0,(]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:[tT][a-zA-Z]|[a-zA-Z])"
@@ -289,14 +296,13 @@ def _ast_parents(G: nx.MultiDiGraph, nid) -> List:
 
 
 def _format_style(G: nx.MultiDiGraph, nid) -> Optional[str]:
-    """Return "printf", "java" or "python" if literal `nid` is formatted, else None.
+    """Determine how the parent call formats literal `nid`, if at all.
 
     Decided from the parent call in the CPG, not from the text:
     - parent named String.format / Sprintf / Errorf / Infof ... -> printf
     - Java logger call (log4j / SLF4J "{}") -> java
     - Python 'text {}'.format(x), which Joern lowers to `tmp = 'text {}'` followed by
       `tmp.format(x)` in the same block -> python
-    Python logger calls, Python "%" and anything else are left as plain text.
     """
     code = _plain(_code(G, nid))
     for parent in _ast_parents(G, nid):
@@ -336,6 +342,34 @@ def _is_java(G: nx.MultiDiGraph, call_nid) -> bool:
     _, method_id = _find_parent_method(G, call_nid)
     filename = _clean(G.nodes[method_id].get("FILENAME", "")) if method_id in G else ""
     return filename.endswith(".java")
+
+
+def _is_python_logging(attrs: dict, name: str) -> bool:
+    full_name = _clean(attrs.get("METHOD_FULL_NAME", ""))
+    return name in PYTHON_LOG_NAMES and (
+        full_name == f"logging.{name}"
+        or full_name.startswith(
+            ("logging.py:<module>.", "logging/__init__.py:<module>.", "logging.Logger.", "logging.LoggerAdapter.")
+        )
+    )
+
+
+def _python_logging_template(G: nx.MultiDiGraph, args: list, name: str) -> Optional[str]:
+    message_index = 2 if name == "log" else 1
+    positional = {}
+    for argument in args:
+        attrs = G.nodes[argument]
+        index = _clean(attrs.get("ARGUMENT_INDEX", ""))
+        keyword = _clean(attrs.get("ARGUMENT_NAME", ""))
+        if index.isdecimal() and keyword in {"", "<empty>", "msg"}:
+            positional[int(index)] = argument
+    message = positional.get(message_index)
+    if message is None or _label(G, message) not in LITERAL_LABELS:
+        return None
+    literal = _code(G, message)
+    if any(index > message_index for index in positional):
+        literal = _mark_placeholders(literal, "python-percent")
+    return _build_template([(literal, _label(G, message), "")])
 
 
 # ---------------------------------------------------------------------------
@@ -471,7 +505,8 @@ def build_templates_from_cpg(
             continue
 
         call_name = _clean(attrs.get("NAME", "")).lower()
-        if call_name not in LOG_METHOD_NAMES:
+        python_logging = _is_python_logging(attrs, call_name)
+        if call_name not in LOG_METHOD_NAMES and not python_logging:
             continue
 
         method_name, method_node_id = _find_parent_method(G, nid)
@@ -483,11 +518,10 @@ def build_templates_from_cpg(
         if not args:
             continue
 
-        code_labels = _backward_reaching_def(G, args, max_depth=max_ddg_depth)
-        if not code_labels:
-            continue
-
-        raw = _build_template(code_labels)
+        raw = _python_logging_template(G, args, call_name) if python_logging else None
+        if raw is None:
+            code_labels = _backward_reaching_def(G, args, max_depth=max_ddg_depth)
+            raw = _build_template(code_labels)
         if not raw:
             continue
 
