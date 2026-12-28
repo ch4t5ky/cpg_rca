@@ -1,28 +1,21 @@
 """Acceptance-quality metrics for behavioural-model comparison.
 
-Metric definitions
-------------------
-Recall_valid        : fraction of fully accepted valid traces.
-                      A trace is *fully accepted* only when the model can
-                      consume every event from an initial state and end in an
-                      accepting/terminal state. Partial matches never count.
-Specificity_invalid : fraction of independently labelled invalid traces
-                      that are rejected (fully or by failing acceptance).
-Balanced Accuracy   : (Recall_valid + Specificity_invalid) / 2; N/A when no
-                      independently labelled invalid traces exist.
+Recall_valid is the fraction of fully accepted valid traces.
+Specificity_invalid is the fraction of rejected invalid traces.
+Balanced Accuracy is their mean and is N/A without either class.
+``invalid_group`` separates structural rejections from unknown-event rejections.
 
-All functions are pure and operate on per-execution row dicts so they can be
-unit-tested without any model artefacts:
+Functions operate on per-execution rows with these fields:
 
     row = {
         "method": str,
         "case_id": str,
-        "group": str,          # scenario group, e.g. "known" / "heldout"
-        "split": str,          # "train" / "test" / "invalid"
+        "group": str,          # "known" / "heldout" / "invalid" / "cv"
+        "split": str,          # "train" / "test" / "invalid" / "cv_test"
         "ground_truth": "valid" | "invalid",
         "decision": "accepted" | "rejected" | "blocked",
-        "invalid_group": str,    # for invalid rows: "known_alphabet" |
-                                 # "unknown_event" (per-model alphabet split)
+        "invalid_group": str,  # "known_alphabet" / "unknown_event"
+        "origin": str,         # "fixture" / "curated" / "mutant"
         "n_events": int,
         "reject_reason": str,
         "check_time_s": float,
@@ -30,6 +23,8 @@ unit-tested without any model artefacts:
 """
 
 from __future__ import annotations
+
+import statistics
 
 NA = "N/A"
 
@@ -86,8 +81,13 @@ def summarize(rows: list[dict], method: str, status: str = "ok",
     (invalid traces whose events are all inside the model's alphabet — a real
     selectivity check), ``invalid_unknown_event`` (invalid traces containing
     an event outside the model's alphabet — rejection there is trivial and
-    uninformative), and ``combined`` (valid + invalid, the only block where
-    balanced accuracy is defined whenever both classes exist).
+    uninformative), ``invalid_curated`` / ``invalid_mutant`` (the two
+    independent negative sources: the hand-written regression cases of
+    ``invalid_traces.json``, and the oracle-checked mutation-generated ones —
+    the latter is the block to read for specificity, the curated set being far
+    too small for the metric to resolve small differences), and ``combined``
+    (valid + invalid, the only block where balanced accuracy is defined
+    whenever both classes exist).
     """
     blocks = {
         "combined": list(rows),
@@ -100,6 +100,10 @@ def summarize(rows: list[dict], method: str, status: str = "ok",
                                    and r.get("invalid_group") == "known_alphabet"],
         "invalid_unknown_event": [r for r in rows if r["ground_truth"] == "invalid"
                                   and r.get("invalid_group") == "unknown_event"],
+        "invalid_curated": [r for r in rows if r["ground_truth"] == "invalid"
+                            and r.get("origin") == "curated"],
+        "invalid_mutant": [r for r in rows if r["ground_truth"] == "invalid"
+                           and r.get("origin") == "mutant"],
     }
     out = []
     for block_name, block_rows in blocks.items():
@@ -122,3 +126,44 @@ def summarize(rows: list[dict], method: str, status: str = "ok",
             row.update(extra)
         out.append(row)
     return out
+
+
+
+
+METRIC_KEYS = ("recall_valid", "specificity_invalid", "balanced_accuracy")
+
+
+def _spread(values: list[float]) -> tuple[object, object]:
+    """Mean and sample standard deviation of the defined values only."""
+    defined = [v for v in values if v is not NA]
+    if not defined:
+        return NA, NA
+    mean = round(sum(defined) / len(defined), 6)
+    sd = round(statistics.stdev(defined), 6) if len(defined) > 1 else 0.0
+    return mean, sd
+
+
+def cv_summary(rows_by_fold: dict[int, list[dict]], method: str,
+               extra: dict | None = None) -> tuple[dict, list[dict]]:
+    """Compute pooled metrics and per-fold mean and sample deviation."""
+    folds = sorted(rows_by_fold)
+    per_fold = []
+    for fold in folds:
+        metrics = metric_block(rows_by_fold[fold])
+        per_fold.append({"method": method, "fold": fold, **metrics})
+
+    pooled = metric_block([r for fold in folds for r in rows_by_fold[fold]])
+    row = {
+        "method": method,
+        "block": f"cv{len(folds)}",
+        "status": "ok",
+        **pooled,
+        "cv_folds": len(folds),
+    }
+    for key in METRIC_KEYS:
+        mean, sd = _spread([f[key] for f in per_fold])
+        row[f"{key}_mean"] = mean
+        row[f"{key}_std"] = sd
+    if extra:
+        row.update(extra)
+    return row, per_fold

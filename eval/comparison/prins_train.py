@@ -3,9 +3,10 @@ between the repo (src/offline, src/online) and the vendored PRINS package).
 
 Usage:
     python eval/comparison/prins_train.py FIXTURE WORK_DIR OUT_PKL K U MINT_TIMEOUT
+                                          [TRAIN_IDS_JSON]
 
 Writes OUT_PKL with {"dfa": ..., "vocab": {...}} and <OUT_PKL>.meta.json with
-{"build_time_s": ...}. Trains on train-split executions only.
+{"build_time_s": ...}. TRAIN_IDS_JSON optionally overrides the train-split ids.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ def main() -> int:
         int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]),
     )
 
+    preparation_started = time.perf_counter()
     executions = {}
     for line in (fixture / "executions.jsonl").read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
@@ -45,7 +47,14 @@ def main() -> int:
         raw.setdefault(row["execution_id"], []).append(row)
     for rows in raw.values():
         rows.sort(key=lambda e: e["event_index"])
-    train_ids = sorted(eid for eid, m in executions.items() if m["split"] == "train")
+
+    if len(sys.argv) > 7:
+        train_ids = sorted(json.loads(Path(sys.argv[7]).read_text(encoding="utf-8")))
+        missing = [eid for eid in train_ids if eid not in raw]
+        if missing:
+            raise SystemExit(f"train ids not present in the fixture logs: {missing[:5]}")
+    else:
+        train_ids = sorted(eid for eid, m in executions.items() if m["split"] == "train")
 
     # MINT's trace reader requires whitespace-free event identifiers, so the
     # shared canonical messages are encoded as stable single-token ids. This
@@ -66,6 +75,7 @@ def main() -> int:
             })
         l_vectors[exec_id] = entries
 
+    data_preparation_s = time.perf_counter() - preparation_started
     from src.main.PRINS import PRINS
 
     started = time.perf_counter()
@@ -83,7 +93,7 @@ def main() -> int:
     out_pkl.parent.mkdir(parents=True, exist_ok=True)
     with open(out_pkl, "wb") as fh:
         pickle.dump({"dfa": dfa_sys, "vocab": vocab}, fh)
-    meta = {"build_time_s": build_s, "train_traces": len(train_ids),
+    meta = {"build_time_s": build_s, "data_preparation_s": data_preparation_s, "train_traces": len(train_ids),
             "k": k, "u": u, "mint_timeout_s": mint_timeout}
     Path(str(out_pkl) + ".meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print(f"PRINS trained: {len(train_ids)} traces, build_time_s={build_s:.3f}")

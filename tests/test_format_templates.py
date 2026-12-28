@@ -59,6 +59,10 @@ CASES = [
     ("py-format-escaped-and-real", "python", 'logger.info("set {{{}}} done".format(x))',                                      "set <*> done <*>",                                                    "set 7 done",                                             True),
     ("py-no-format",    "python",   'logger.info("literal {0} done")',                                                         "literal 0 done <*>",                                                  "literal OTHER done",                                     False),
     ("py-percent",      "python",   'logger.info("value %ld done" % x)',                                                       "value ld done <*>",                                                   "value 5 done",                                           False),
+    ("py-logging-percent", "python", 'logger.debug("Worker %s: registering birth", worker)', "worker <*> registering birth <*>", "Worker batch-42: registering birth", True),
+    ("py-logging-exception", "python", 'logger.exception("Could not save request %s", request)', "could not save request <*>", "Could not save request 17", True),
+    ("py-logging-escaped-percent", "python", 'logger.info("100%% ready for %(worker)s now", data)', "100 ready for <*> now <*>", "100% ready for batch-42 now", True),
+    ("py-logging-percent-no-args", "python", 'logger.info("Progress %s marker")', "progress s marker <*>", "Progress batch-42 marker", False),
 ]
 
 
@@ -175,7 +179,7 @@ def cpg_from_source(lang, source):
         "go": f"{receiver}.{name}",
         "java": f"org.slf4j.Logger.{name}",
         "java-jul": f"java.util.logging.Logger.{name}",
-        "python": PY_LOGGER,
+        "python": PY_LOGGER.removesuffix("info") + name,
     }[lang]
     # export.dot doubles every backslash of the source literal.
     code = literal.group(0).replace("\\", "\\\\")

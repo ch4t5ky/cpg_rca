@@ -1,12 +1,14 @@
 import html
 from collections import defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Dict, Iterable, List, Optional, Set, Tuple, Any
 
 import networkx as nx
 
 from src.offline.method import CfgNode, MethodConstructor, MethodGraph
+from src.offline.python_cfg import refine_python_cfg
+from src.offline.python_dispatch import resolve_receiver_calls
 
 __all__ = [
     "SemanticUnitKind",
@@ -168,6 +170,7 @@ class EntrypointFlowResult:
     max_depth_reached: bool = False
     semantic_graphs: Dict[str, SemanticFlowGraph] = field(default_factory=dict)
     entrypoint_resolution: List[str] = field(default_factory=list)
+    dispatch_diagnostics: List[str] = field(default_factory=list)
 
     @property
     def total_invocations(self) -> int:
@@ -239,7 +242,10 @@ class EntrypointFlow:
 
     # ── public ──────────────────────────────────────────────────────────
 
-    def build(self, entrypoint_node_id: str) -> EntrypointFlowResult:
+    def build(
+        self, entrypoint_node_id: str, *, receiver_type: str = "",
+        arguments: dict[str, int] | None = None,
+    ) -> EntrypointFlowResult:
         full_name = _node_attr(self._G, entrypoint_node_id, "FULLNAME", "FULL_NAME")
         result = EntrypointFlowResult(
             entrypoint_node_id=entrypoint_node_id,
@@ -260,7 +266,18 @@ class EntrypointFlow:
             result.entrypoint_name = _node_attr(self._G, resolved_id, "NAME")
             result.entrypoint_full_name = full_name
         if full_name:
-            self._expand_method(full_name, 0, [0], set(), set(), result, "", None)
+            method_cache = {}
+            targets = {}
+            if receiver_type:
+                targets, result.dispatch_diagnostics = resolve_receiver_calls(
+                    self._G, self._fn_index,
+                    lambda name: self._method(name, method_cache),
+                    full_name, receiver_type, self._max_depth,
+                )
+            self._expand_method(
+                full_name, 0, [0], set(), set(), result, "", None,
+                targets, method_cache, arguments or {},
+            )
         return result
 
     # ── synthetic <metaClassAdapter> resolution ─────────────────────────
@@ -340,6 +357,11 @@ class EntrypointFlow:
 
     # ── interprocedural discovery ───────────────────────────────────────
 
+    def _method(self, name: str, cache: dict[str, MethodGraph]) -> MethodGraph:
+        if name not in cache:
+            cache[name] = self._mc.build(self._fn_index[name])
+        return cache[name]
+
     def _expand_method(
         self,
         full_name: str,
@@ -350,6 +372,9 @@ class EntrypointFlow:
         result: EntrypointFlowResult,
         caller_full_name: str,
         via_call_node_id: Optional[str],
+        targets: dict[str, tuple[str, ...]],
+        method_cache: dict[str, MethodGraph],
+        arguments: dict[str, int],
     ) -> None:
         if self._max_depth >= 0 and depth > self._max_depth:
             result.max_depth_reached = True
@@ -364,8 +389,14 @@ class EntrypointFlow:
         if method_node_id is None:
             return
 
-        method = self._mc.build(method_node_id)
-        semantic_graph = self._build_semantic_graph(method)
+        method = self._method(full_name, method_cache)
+        calls = [
+            replace(call, method_full_name=callee)
+            for call in method.call_sites
+            for callee in targets.get(call.node_id, (call.method_full_name,))
+        ]
+        method = replace(method, call_sites=calls)
+        semantic_graph = self._build_semantic_graph(method, arguments if depth == 0 else {})
         result.semantic_graphs[full_name] = semantic_graph
         result.sequence.append(
             MethodEntry(
@@ -394,6 +425,9 @@ class EntrypointFlow:
                     result,
                     full_name,
                     call.node_id,
+                    targets,
+                    method_cache,
+                    arguments,
                 )
             else:
                 result.external_calls.append(
@@ -412,7 +446,9 @@ class EntrypointFlow:
 
     # ── one method graph ─────────────────────────────────────────────────
 
-    def _build_semantic_graph(self, method: MethodGraph) -> SemanticFlowGraph:
+    def _build_semantic_graph(
+        self, method: MethodGraph, arguments: dict[str, int]
+    ) -> SemanticFlowGraph:
         """Map CFG nodes/edges directly to semantic nodes/edges.
 
         Complexity is linear in the method representation: AST edges + CFG
@@ -564,7 +600,7 @@ class EntrypointFlow:
                 defines=unique(defs_by_anchor.get(anchor_id, [])),
                 uses=unique(uses_by_anchor.get(anchor_id, [])),
                 dependencies=deps_by_anchor.get(anchor_id, []),
-                call_node_ids=[call.node_id for call in calls],
+                call_node_ids=list(dict.fromkeys(call.node_id for call in calls)),
                 callee_full_names=list(dict.fromkeys(callees)),
                 internal_callee_full_names=list(dict.fromkeys(internal)),
             )
@@ -589,9 +625,29 @@ class EntrypointFlow:
         for node in method.cfg_nodes:
             raw_cfg.add_node(node.node_id)
 
+        if method.method_node_id in raw_cfg:
+            root_raw_node_id = method.method_node_id
+        else:
+            order = method.cfg_order or method.cfg_order_approx
+            root_raw_node_id = order[0] if order else None
+
+        guard_copies = {}
+        if method.filename.endswith(".py") or ":<module>" in method.full_name:
+            bound_arguments = {p.name: arguments[p.name] for p in method.parameters if p.name in arguments}
+            guard_copies = refine_python_cfg(
+                self._G, raw_cfg, parent, root_raw_node_id, bound_arguments
+            )
+
         # Each raw node has either a represented unit or is transparent.
         represented_for_raw: Dict[str, Optional[str]] = {}
         for raw_node_id in raw_cfg.nodes:
+            if raw_node_id in guard_copies:
+                guard = graph.nodes[anchor(guard_copies[raw_node_id])]
+                graph.nodes[raw_node_id] = replace(
+                    guard, node_id=raw_node_id, raw_cfg_node_ids=[guard_copies[raw_node_id]]
+                )
+                represented_for_raw[raw_node_id] = raw_node_id
+                continue
             anchor_id = anchor(raw_node_id)
             represented_for_raw[raw_node_id] = (
                 anchor_id if anchor_id in graph.nodes else None
@@ -653,12 +709,6 @@ class EntrypointFlow:
                     queue.append((successor, inherited_condition or own_condition))
 
         # Connect synthetic start to all represented nodes reachable from raw roots.
-        if method.method_node_id in raw_cfg:
-            root_raw_node_id = method.method_node_id
-        else:
-            order = method.cfg_order or method.cfg_order_approx
-            root_raw_node_id = order[0] if order else None
-
         if root_raw_node_id is not None:
             queue = deque([root_raw_node_id])
             seen: Set[str] = set()

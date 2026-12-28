@@ -409,6 +409,51 @@ def test_adapter_with_ambiguous_link_is_not_substituted():
 # ── 10. RetryService end-to-end (committed CPG artifact) ───────────────────
 
 
+def test_python_receiver_dispatch_uses_the_mro_and_propagates_through_inherited_methods():
+    cpg = nx.MultiDiGraph()
+    prefix = "example.py:<module>."
+    for kind, bases in (("Base", ()), ("Left", ("Base",)), ("Right", ("Base",)),
+                        ("Concrete", ("Left", "Right"))):
+        cpg.add_node(kind, label="TYPE_DECL", FULL_NAME=prefix + kind,
+                     INHERITS_FROM_TYPE_FULL_NAME=";".join(prefix + base for base in bases))
+
+    def method(name, call=None):
+        cpg.add_node(name, label="METHOD", NAME=name.rpartition(".")[2],
+                     FULL_NAME=prefix + name, FILENAME="example.py")
+        parameter = f"{name}:receiver"
+        cpg.add_node(parameter, label="METHOD_PARAMETER_IN", NAME="self", INDEX="0")
+        cpg.add_edge(name, parameter, label="AST")
+        if call is None:
+            return
+        call_id = f"{name}:call"
+        access = f"{name}:field"
+        receiver = f"{name}:self"
+        cpg.add_node(call_id, label="CALL", NAME=call.rpartition(".")[2],
+                     METHOD_FULL_NAME=prefix + call, DISPATCH_TYPE="DYNAMIC_DISPATCH")
+        cpg.add_node(access, label="CALL", NAME="<operator>.fieldAccess")
+        cpg.add_node(receiver, label="IDENTIFIER", NAME="self", ARGUMENT_INDEX="1")
+        cpg.add_edge(name, call_id, label="AST")
+        cpg.add_edge(name, call_id, label="CFG")
+        cpg.add_edge(call_id, access, label="AST")
+        cpg.add_edge(call_id, access, label="RECEIVER")
+        cpg.add_edge(access, receiver, label="AST")
+
+    method("Base.run", "Base.prepare")
+    method("Base.prepare", "Base.perform")
+    method("Base.perform")
+    method("Right.perform")
+    analyzer = EntrypointFlow(cpg)
+    resolved = analyzer.build("Base.run", receiver_type=prefix + "Concrete")
+    assert set(resolved.semantic_graphs) == {prefix + name for name in ("Base.run", "Base.prepare", "Right.perform")}
+    assert resolved.semantic_graphs[prefix + "Base.prepare"].nodes[
+        "Base.prepare:call"
+    ].internal_callee_full_names == [prefix + "Right.perform"]
+    assert prefix + "Base.perform" in analyzer.build("Base.run").semantic_graphs
+    unknown = analyzer.build("Base.run", receiver_type=prefix + "Unknown")
+    assert prefix + "Base.perform" in unknown.semantic_graphs
+    assert unknown.dispatch_diagnostics
+
+
 def test_retryservice_sequences():
     dot = ROOT / "services" / "retryservice" / "export.dot"
     if not dot.is_file():
@@ -421,7 +466,8 @@ def test_retryservice_sequences():
 
     with tempfile.TemporaryDirectory() as tmp:
         templates, _ = build_log_trie(graph, Path(tmp))
-    flow = EntrypointFlow(graph, max_depth=5).build("107374182421")  # the adapter
+    analyzer = EntrypointFlow(graph, max_depth=5)
+    flow = analyzer.build("107374182421", arguments={"max_attempts": 3})
     assert flow.entrypoint_full_name == ":<module>.RetryService.execute"
     assert any("metaClassAdapter" in n for n in flow.entrypoint_resolution)
 
@@ -435,6 +481,27 @@ def test_retryservice_sequences():
         fsm,
         ["operation started", "attempt started", "operation succeeded", "operation finished"],
     )
+    assert accepts(
+        fsm,
+        [
+            "operation started", "attempt started", "temporary failure retrying",
+            "attempt started", "temporary failure retrying", "attempt started",
+            "retry budget exhausted", "operation finished",
+        ],
+    )
+    for invalid in (
+        ["operation started", "operation finished"],
+        ["operation started", "attempt started", "operation finished"],
+        ["operation started", "attempt started", "attempt started", "operation succeeded", "operation finished"],
+    ):
+        assert not accepts(fsm, invalid)
+
+    empty_range = ["operation started", "operation finished"]
+    for arguments in ({}, {"max_attempts": 0}):
+        unconstrained = LogFlowExtractor(templates).extract(
+            analyzer.build("107374182421", arguments=arguments)
+        )
+        assert accepts(unconstrained, empty_range)
     assert accepts(
         fsm,
         [
