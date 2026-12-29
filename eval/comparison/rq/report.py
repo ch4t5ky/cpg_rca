@@ -142,7 +142,8 @@ def render(out, summaries, methods):
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.ticker import PercentFormatter
+    from matplotlib.lines import Line2D
+    from matplotlib.ticker import LogFormatterMathtext, NullLocator, PercentFormatter
 
     out.mkdir(exist_ok=True)
     densities = sorted(summaries)
@@ -152,6 +153,39 @@ def render(out, summaries, methods):
             summary[method, "combined"]["status"] == "ok" for summary in summaries.values()
         )
     ]
+    styles = {
+        "cpg_rca": ("CPG RCA", "#BA222B", "o", "-"),
+        "PRINS": ("PRINS", "#2166AC", "s", "--"),
+        "FlexFringe": ("FlexFringe", "#16814D", "^", "-."),
+        "AALpy-RPNI": ("AALpy-RPNI", "#7942A3", "D", ":"),
+        "AALpy-EDSM": ("AALpy-EDSM", "#00858A", "v", "--"),
+        "AALpy-Alergia": ("AALpy-Alergia", "#B85C00", "x", (0, (8, 3))),
+    }
+
+    def method_style(method):
+        name, color, marker, line_style = styles.get(method, (method, None, "o", "-"))
+        return dict(label=name, color=color, marker=marker, linestyle=line_style,
+                    markersize=5, linewidth=2.3 if method == "cpg_rca" else 1.4)
+
+    def plot_method(ax, method, points):
+        ax.plot(densities, points, zorder=4 if method == "cpg_rca" else 3, **method_style(method))
+
+    def make_panels():
+        fig, axes = plt.subplots(1, 3, figsize=(12, 3.7), facecolor="white")
+        fig.subplots_adjust(left=.065, right=.985, bottom=.16, top=.78, wspace=.24)
+        for ax in axes:
+            ax.set_facecolor("white")
+            ax.spines[["top", "right"]].set_visible(False)
+            ax.set(xlabel="Logging density", xticks=densities,
+                   xticklabels=[f"{density}%" for density in densities])
+            ax.set_axisbelow(True)
+            ax.grid(axis="y", alpha=.2)
+        return fig, axes
+
+    def add_legend(fig):
+        handles = [Line2D([], [], **method_style(method)) for method in plotted_methods]
+        fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(.5, .99),
+                   ncol=len(handles), frameon=False)
 
     def value(key, method, block, metric):
         row = summaries[key][method, block]
@@ -165,36 +199,82 @@ def render(out, summaries, methods):
         fig.savefig(out / f"{name}.png", dpi=300, bbox_inches="tight")
         plt.close(fig)
 
-    def trends(specs, name, *, shared_y=False):
-        fig, axes = plt.subplots(len(specs), len(plotted_methods),
-                                 figsize=(3 * len(plotted_methods), 2.45 * len(specs)),
-                                 layout="constrained", sharex=True,
-                                 sharey="row" if shared_y else False, squeeze=False)
-        fig.supxlabel("Target logging density (%)")
-        for index, (block, metric, label, fraction) in enumerate(specs):
-            left = axes[index, 0]
-            left.set_ylabel(label)
-            if fraction:
-                left.set_ylim(-.04, 1.04)
-                left.set_yticks([0, .25, .50, .75, 1])
-                left.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
-            for col, method in enumerate(plotted_methods):
-                ax = axes[index, col]
-                ax.plot(densities, [value(d, method, block, metric) for d in densities],
-                        "o-", color="#28648a", markersize=4)
-                ax.set_xticks(densities)
-                ax.grid(alpha=.22)
-                if index == 0:
-                    ax.set_title(method)
-        export(fig, name)
+    def plot_quality():
+        panels = (
+            ("valid_heldout", "recall_valid", "(a) Held-out recall"),
+            ("invalid", "specificity_invalid", "(b) Specificity"),
+            ("combined", "balanced_accuracy", "(c) Balanced accuracy"),
+        )
+        scores = {
+            method: [[value(density, method, block, metric) for density in densities]
+                     for block, metric, _ in panels]
+            for method in plotted_methods
+        }
+        rpni = scores.get("AALpy-RPNI")
+        same_aalpy_scores = rpni is not None and scores.get("AALpy-EDSM") == rpni
+        shared_recall = same_aalpy_scores and all(
+            method in scores and scores[method][0] == rpni[0]
+            for method in ("PRINS", "AALpy-Alergia")
+        )
+        fig, axes = make_panels()
+        for index, (ax, (_, _, title)) in enumerate(zip(axes, panels)):
+            for method, series in scores.items():
+                if same_aalpy_scores and method == "AALpy-EDSM":
+                    continue
+                if index == 0 and shared_recall and method in ("AALpy-RPNI", "AALpy-Alergia"):
+                    continue
+                plot_method(ax, method, series[index])
+            ax.set(title=title, ylim=(-.02, 1.04), yticks=[0, .25, .50, .75, 1])
+            ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
+        if shared_recall:
+            point = min(1, len(densities) - 1)
+            axes[0].annotate("PRINS and all\nAALpy variants",
+                             xy=(densities[point], rpni[0][point]), xytext=(.43, .47),
+                             textcoords="axes fraction", fontsize=8,
+                             arrowprops={"arrowstyle": "->", "color": ".45", "linewidth": .8})
+        add_legend(fig)
+        export(fig, "quality_by_density")
+
+    def plot_size_and_time():
+        panels = (
+            ("n_states", "(a) Number of states", [1, 2, 5, 10, 20, 50, 100, 200]),
+            ("n_transitions", "(b) Number of transitions", [10, 20, 50, 100, 200, 500, 1000]),
+            ("build_time_s", "(c) Model construction time (s)", [10.0 ** e for e in range(-4, 4)]),
+        )
+        fig, axes = make_panels()
+        annotation_arrow = {
+            "arrowstyle": "->,head_length=0.4,head_width=0.2",
+            "color": ".45",
+            "linewidth": .8,
+            "mutation_scale": 8,
+        }
+        for ax, (metric, title, ticks) in zip(axes, panels):
+            scores = {method: [value(d, method, "combined", metric) for d in densities]
+                      for method in plotted_methods}
+            rpni = scores.get("AALpy-RPNI")
+            is_time = metric == "build_time_s"
+            shared_curve = not is_time and rpni is not None and scores.get("AALpy-EDSM") == rpni
+            for method, points in scores.items():
+                if shared_curve and method == "AALpy-EDSM":
+                    continue
+                plot_method(ax, method, points)
+            ax.set(title=title, yscale="log", ylim=(ticks[0], ticks[-1]))
+            ax.yaxis.set_minor_locator(NullLocator())
+            if is_time:
+                ax.set_yticks(ticks)
+                ax.yaxis.set_major_formatter(LogFormatterMathtext())
+            else:
+                ax.set_yticks(ticks, labels=[str(tick) for tick in ticks])
+            if shared_curve:
+                point = min(1, len(densities) - 1)
+                ax.annotate("AALpy-RPNI and\nAALpy-EDSM", xy=(densities[point], rpni[point]),
+                            xytext=(.52, .25) if metric == "n_states" else (.52, .03),
+                            textcoords="axes fraction", fontsize=8,
+                            arrowprops=annotation_arrow)
+        add_legend(fig)
+        export(fig, "model_size_and_build_time")
 
     if not plotted_methods:
         return
-    trends((("valid_all", "recall_valid", "Recall", True),
-            ("valid_heldout", "recall_valid", "Held-out recall", True),
-            ("invalid", "specificity_invalid", "Specificity", True),
-            ("combined", "balanced_accuracy", "Balanced accuracy", True)), "quality_by_density", shared_y=True)
-    trends((("combined", "n_states", "States", False),
-            ("combined", "n_transitions", "Transitions", False),
-            ("combined", "build_time_s", "Model build time (s)", False)),
-           "model_size_and_build_time")
+    plot_quality()
+    plot_size_and_time()
