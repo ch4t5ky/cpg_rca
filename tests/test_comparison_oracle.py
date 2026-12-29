@@ -12,10 +12,10 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from eval.comparison import oracle  # noqa: E402
+from eval.comparison.retryservice import oracle  # noqa: E402
 
 FIXTURE = REPO_ROOT / "eval" / "comparison" / "data" / "fixture_data"
-CURATED = REPO_ROOT / "eval" / "comparison" / "invalid_traces.json"
+CURATED = REPO_ROOT / "eval" / "comparison" / "retryservice" / "invalid_traces.json"
 
 S = oracle.OPERATION_STARTED
 A = oracle.ATTEMPT_STARTED

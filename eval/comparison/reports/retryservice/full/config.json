@@ -106,44 +106,7 @@
     "n_entries": 520,
     "n_templates": 6,
     "n_components": 1,
-    "n_distinct_sequences": 4,
-    "k": 2,
-    "lds": {
-      "templates": {
-        "value": 0.025316,
-        "unique_C": 3,
-        "N": 80
-      },
-      "ktails": {
-        "value": 0.025316,
-        "unique_C": 3,
-        "N": 80
-      },
-      "sequences": {
-        "value": 0.037975,
-        "unique_C": 4,
-        "N": 80
-      },
-      "components": {
-        "value": 0.0,
-        "unique_C": 1,
-        "N": 80
-      }
-    },
-    "gt_coverage": {
-      "sequences": {
-        "value": 1.0,
-        "distinct_types": 4,
-        "singleton_types": 0,
-        "observations": 80
-      },
-      "ktails": {
-        "value": 1.0,
-        "distinct_types": 9,
-        "singleton_types": 0,
-        "observations": 600
-      }
-    }
+    "n_distinct_sequences": 4
   },
   "methods": {
     "cpg_rca": {

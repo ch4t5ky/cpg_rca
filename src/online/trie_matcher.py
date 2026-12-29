@@ -36,16 +36,14 @@ class TrieMatch:
 
 def normalize_text(value: str) -> str:
     """Normalize runtime text using the same token policy as log.py templates."""
-    value = (value or "").lower()
-    value = re.sub(r"[^\w*]+", " ", value, flags=re.UNICODE)
-    return re.sub(r"\s+", " ", value).strip()
+    return " ".join(re.findall(r"<\*>|\w+", (value or "").lower()))
 
 
-def _template_tokens(template: str) -> tuple[str, ...]:
-    return tuple(normalize_text(template.replace(WILDCARD, f" {WILDCARD} ")).split())
+def template_tokens(template: str) -> tuple[str, ...]:
+    return tuple(normalize_text(template).split())
 
 
-def _matches_template(message_tokens: tuple[str, ...], template_tokens: tuple[str, ...]) -> bool:
+def matches_template(message_tokens: tuple[str, ...], template_tokens: tuple[str, ...]) -> bool:
     """
     Match a message against a template with variable-length <*> wildcards.
 
@@ -101,7 +99,7 @@ class ServiceTrieMatcher:
             {
                 "call_node_id": str(raw["call_node_id"]),
                 "raw_template": str(raw["raw_template"]),
-                "tokens": tuple(raw.get("tokens") or _template_tokens(str(raw["raw_template"]))),
+                "tokens": template_tokens(" ".join(raw["tokens"]) if raw.get("tokens") else str(raw["raw_template"])),
                 "static_count": int(raw.get("static_count", 0)),
             }
             for raw in payload.get("templates", [])
@@ -132,18 +130,15 @@ class ServiceTrieMatcher:
 
         matches: list[TrieMatch] = []
         for template in candidates.values():
-            template_tokens = tuple(
-                WILDCARD if token == WILDCARD else normalize_text(token)
-                for token in template["tokens"]
-            )
-            if not _matches_template(message_tokens, template_tokens):
+            tokens = template["tokens"]
+            if not matches_template(message_tokens, tokens):
                 continue
             static_count = template["static_count"]
             specificity = static_count / max(static_count, len(message_tokens))
             matches.append(TrieMatch(
                 call_node_id=template["call_node_id"],
                 template=template["raw_template"],
-                tokens=template_tokens,
+                tokens=tokens,
                 static_score=static_count,
                 score=0.90 + 0.10 * specificity,
             ))

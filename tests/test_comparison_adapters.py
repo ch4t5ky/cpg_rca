@@ -17,7 +17,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "eval" / "comparison" / "baselines" / "LogSynthFSM-KDD-2026"))
 
-from eval.comparison.run import CpgRcaModel, LogSynthFsmModel  # noqa: E402
+from eval.comparison.adapters.cpg_rca import CpgRcaModel  # noqa: E402
+from eval.comparison.adapters.logsynthfsm import LogSynthFsmModel  # noqa: E402
 
 
 def make_cpg_fsm_payload():
@@ -65,9 +66,8 @@ class TestCpgRcaModel:
 
     def test_wildcard_matching(self):
         assert self.model.alphabet_covers("b anything at all")
-        # adapter semantics: a template matches an event by token prefix;
-        # an event may carry extra trailing words beyond the template
-        assert self.model.alphabet_covers("c d e")
+        assert self.model.alphabet_covers("c")
+        assert not self.model.alphabet_covers("c d e")
         assert not self.model.alphabet_covers("zzz")
 
     def test_size_reports_states_and_transitions(self):

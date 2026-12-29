@@ -5,6 +5,45 @@ from collections import defaultdict, deque
 from src.offline.method import _attr, _edge_label, _label
 
 
+def _linked(graph, node, kind):
+    for _, target, attrs in graph.out_edges(node, data=True):
+        if _edge_label(attrs) == kind:
+            yield target
+
+
+def _direct_parameter(graph, node, parameters):
+    if _label(graph, node) != "IDENTIFIER":
+        return False
+    refs = set(_linked(graph, node, "REF"))
+    return any(p.node_id in refs if refs else p.name == _attr(graph, node, "NAME")
+               for p in parameters)
+
+
+def _receiver_call(graph, call, parameters):
+    if _attr(graph, call, "DISPATCH_TYPE") != "DYNAMIC_DISPATCH":
+        return False
+    return any(
+        _direct_parameter(graph, obj, parameters)
+        for access in _linked(graph, call, "RECEIVER")
+        if _attr(graph, access, "NAME") == "<operator>.fieldAccess"
+        for obj in _linked(graph, access, "AST")
+        if _attr(graph, obj, "ARGUMENT_INDEX") == "1"
+    )
+
+
+def _forwarded_indices(graph, call, parameters, formal):
+    """Bind direct receiver arguments to positional parameters."""
+    for arg in _linked(graph, call, "ARGUMENT"):
+        if not _direct_parameter(graph, arg, parameters):
+            continue
+        if _attr(graph, arg, "ARGUMENT_NAME") not in {"", "<empty>"}:
+            continue
+        index = _attr(graph, arg, "ARGUMENT_INDEX")
+        for p in formal:
+            if p.index > 0 and not p.is_variadic and str(p.index) == index:
+                yield p.index
+
+
 def resolve_receiver_calls(cpg, methods, get_method, entry, receiver_type, max_depth):
     bases = {}
     for node in cpg:
@@ -42,31 +81,19 @@ def resolve_receiver_calls(cpg, methods, get_method, entry, receiver_type, max_d
         return {}, [f"Cannot establish receiver {receiver_type!r} for {entry!r}; using CPG call targets."]
 
     targets = defaultdict(dict)
-    pending = deque([(entry, True, 0)])
+    pending = deque([(entry, frozenset({0}), 0)])
     visited = set()
     diagnostics = {}
     while pending:
-        caller, has_receiver, depth = pending.popleft()
-        if (caller, has_receiver) in visited or (max_depth >= 0 and depth > max_depth):
+        caller, indices, depth = pending.popleft()
+        if (caller, indices) in visited:
             continue
-        visited.add((caller, has_receiver))
+        visited.add((caller, indices))
         method = get_method(caller)
-        receiver = next((p.name for p in method.parameters if p.index == 0), "")
+        parameters = [p for p in method.parameters if p.index in indices]
         for call in method.call_sites:
             callee = call.method_full_name
-            same_receiver = False
-            if has_receiver and receiver and _attr(cpg, call.node_id, "DISPATCH_TYPE") == "DYNAMIC_DISPATCH":
-                for _, access, edge in cpg.out_edges(call.node_id, data=True):
-                    if _edge_label(edge) != "RECEIVER" or _attr(cpg, access, "NAME") != "<operator>.fieldAccess":
-                        continue
-                    same_receiver = any(
-                        _edge_label(child_edge) == "AST" and _label(cpg, child) == "IDENTIFIER"
-                        and _attr(cpg, child, "ARGUMENT_INDEX") == "1"
-                        and _attr(cpg, child, "NAME") == receiver
-                        for _, child, child_edge in cpg.out_edges(access, data=True)
-                    )
-                    if same_receiver:
-                        break
+            same_receiver = bool(parameters) and _receiver_call(cpg, call.node_id, parameters)
             if same_receiver:
                 implementation = next((f"{owner}.{call.name}" for owner in order if f"{owner}.{call.name}" in methods), "")
                 if implementation:
@@ -78,5 +105,14 @@ def resolve_receiver_calls(cpg, methods, get_method, entry, receiver_type, max_d
             if callee:
                 targets[call.node_id][callee] = None
             if callee in methods:
-                pending.append((callee, same_receiver and callee.rpartition(".")[0] in order, depth + 1))
+                if max_depth >= 0 and depth >= max_depth:
+                    continue
+                forwarded = set()
+                if parameters:
+                    forwarded.update(_forwarded_indices(
+                        cpg, call.node_id, parameters, get_method(callee).parameters
+                    ))
+                if same_receiver and callee.rpartition(".")[0] in order:
+                    forwarded.add(0)
+                pending.append((callee, frozenset(forwarded), depth + 1))
     return {node: tuple(names) for node, names in targets.items()}, list(diagnostics.values())

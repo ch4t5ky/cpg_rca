@@ -5,6 +5,7 @@ from collections import deque
 
 import networkx as nx
 
+from src.offline.python_exceptions import refine_exceptions
 from src.offline.method import _attr, _edge_label, _label
 
 
@@ -20,7 +21,7 @@ _UNARY_INTEGER_OPERATORS = {
 _BUILTIN_RANGE_TYPES = {"__builtin.range", "__builtin.range<meta>"}
 
 
-def refine_python_cfg(cpg, cfg, parent, root, arguments):
+def refine_python_cfg(cpg, cfg, parent, root, arguments, *, internal=()):
     """Return guard copies that distinguish initial entry from loop back edges."""
     children = {}
     for node, owner in parent.items():
@@ -87,6 +88,8 @@ def refine_python_cfg(cpg, cfg, parent, root, arguments):
             successors = set(cfg.successors(call))
             if successors & catch_nodes and successors & else_nodes:
                 cfg.remove_edge(call, guard)
+
+    refine_exceptions(cpg, cfg, parent, children, descendants, internal)
 
     ranges = []
     for loop, guard in loop_guards.items():

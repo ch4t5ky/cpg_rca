@@ -10,13 +10,19 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from eval.comparison.metrics import NA, cv_summary, metric_block, summarize  # noqa: E402
+from eval.comparison.metrics import NA, cv_summary, metric_block, sequence_counts, summarize  # noqa: E402
 
 STANDARD_BLOCKS = {
     "combined", "valid_all", "valid_known", "valid_heldout", "valid_test_split",
     "invalid", "invalid_known_alphabet", "invalid_unknown_event",
     "invalid_curated", "invalid_mutant",
 }
+
+
+def test_sequence_counts():
+    assert sequence_counts([["a", "b"], ["a", "b"], ["b", "a"]]) == {
+        "n_logs": 3, "n_entries": 6, "n_templates": 2, "n_distinct_sequences": 2,
+    }
 
 
 def row(case_id, ground_truth, decision, **kw):
