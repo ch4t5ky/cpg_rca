@@ -22,21 +22,16 @@ REPO_ROOT = PACKAGE_DIR.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from eval.comparison.adapters.aalpy import build_aalpy  # noqa: E402
+from eval.comparison.adapters.cpg_rca import build_cpg_rca  # noqa: E402
+from eval.comparison.adapters.flexfringe import build_flexfringe  # noqa: E402
+from eval.comparison.adapters.prins import build_prins  # noqa: E402
+from eval.comparison.dataset import train_sequences  # noqa: E402
+from eval.comparison.evaluation import model_size  # noqa: E402
 from eval.comparison.metrics import NA  # noqa: E402
-from eval.comparison.oracle import DEFAULT_MAX_ATTEMPTS  # noqa: E402
-from eval.comparison.run import (  # noqa: E402
-    AALPY_DIR,
-    BASELINES_DIR,
-    PRINS_PKG_DIR,
-    REPO_ROOT as RUN_REPO_ROOT,
-    build_aalpy,
-    build_flexfringe,
-    build_prins,
-    build_cpg_rca,
-    load_fixture,
-    model_size,
-    train_sequences,
-)
+from eval.comparison.paths import AALPY_DIR, BASELINES_DIR, PRINS_PKG_DIR  # noqa: E402
+from eval.comparison.retryservice.oracle import DEFAULT_MAX_ATTEMPTS  # noqa: E402
+from eval.comparison.retryservice.protocol import RetryServiceProtocol, load_fixture  # noqa: E402
 
 LOG_BASED = ("PRINS", "FlexFringe", "AALpy-RPNI", "AALpy-EDSM", "AALpy-Alergia")
 ALL_METHODS = ("cpg_rca", *LOG_BASED)
@@ -75,7 +70,7 @@ def measure(method, traces, train_ids, work_dir, args):
     work_dir.mkdir(parents=True, exist_ok=True)
     if method == "cpg_rca":
         model, _, _, _ = build_cpg_rca(
-            args.dot, work_dir, arguments={"max_attempts": args.max_attempts}, timings=timings)
+            args.dot, work_dir, timings=timings, **RetryServiceProtocol.cpg_options(args))
     elif method == "FlexFringe":
         model, _ = build_flexfringe(
             traces, train_ids, work_dir,
@@ -88,7 +83,7 @@ def measure(method, traces, train_ids, work_dir, args):
         model, _ = build_prins(
             traces, train_ids, work_dir / "prins_work",
             k=args.prins_k, u=args.prins_u, mint_timeout=args.timeout,
-            prins_pkl=work_dir / "prins.pkl", repo_root=RUN_REPO_ROOT, timings=timings)
+            prins_pkl=work_dir / "prins.pkl", timings=timings)
     total = time.perf_counter() - started
     return {
         "status": "ok", **timings, "total_construction_s": total,

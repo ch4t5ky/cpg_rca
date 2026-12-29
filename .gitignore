@@ -7,6 +7,8 @@ output/
 eval/comparison/reports/local/
 eval/comparison/baselines/AALpy/
 eval/comparison/baselines/FlexFringe/
+eval/comparison/baselines/LogSynthFSM-KDD-2026/
+eval/comparison/baselines/PRINS/
 .pilot-rq/
 
 # Byte-compiled / optimized / DLL files
