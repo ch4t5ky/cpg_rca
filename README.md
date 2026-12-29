@@ -189,9 +189,9 @@ python3 -m eval.compare coverage/old/coverage.json coverage/new/coverage.json   
 Подробное описание эксперимента — в **[eval/comparison/README.md](eval/comparison/README.md)**
 (протокол, метрики, запуск, выходы, текущие результаты). Кратко:
 
-`eval/comparison/run.py` compares the acceptance quality and speed of
-four behavioural-model builders on the synthetic test service
-`services/retryservice` (CPG at `services/retryservice/export.dot`).
+`eval/comparison/run.py` compares behavioural models using the selected
+service protocol. The default benchmark uses `services/retryservice`.
+See the [RetryService experiment](eval/comparison/retryservice/README.md) and the [RQ logging density study](eval/comparison/rq/README.md).
 
 Everything the comparison needs lives under `eval/comparison/`:
 
@@ -200,12 +200,16 @@ eval/comparison/
 ├── run.py                 # single entry point (accuracy, model size, CV)
 ├── scalability.py         # duplication-factor study (time vs. log volume)
 ├── metrics.py             # acceptance-quality metrics + CV aggregation (unit-tested)
-├── oracle.py              # source-derived trace oracle + negative-trace generator
-├── log_metrics.py         # input-log adequacy metrics (LDS, Good-Turing coverage)
+├── experiment.py          # model construction and evaluation workflow
+├── dataset.py             # labelled cases and shared sequence operations
+├── adapters/              # model builders and acceptance checks
+├── evaluation.py          # scoring and cross-validation
+├── reporting.py           # run configuration and result files
+├── retryservice/          # protocol, trace oracle and curated negative traces
+├── rq/                    # SimpleWorker protocol and density study
 ├── prins_train.py         # isolated-subprocess PRINS training
-├── invalid_traces.json    # curated independently labelled invalid traces
 ├── data/fixture_data/     # train/test executions + hidden call-site oracle
-├── baselines/             # competitor packages and adapters
+├── baselines/             # competitor packages and training helpers
 │   ├── PRINS/             #   PRINS replication package (MINT inside)
 │   ├── LogSynthFSM-KDD-2026/  # LogSynthFSM package
 │   ├── FlexFringe/        #   FlexFringe clone (cmake + make)
@@ -259,7 +263,7 @@ independently labelled invalid traces), Balanced Accuracy = (R+S)/2 on the
 and `heldout` (test-only) groups, event coverage, build time, per-trace check
 time, and log-to-code matching accuracy of cpg_rca against the hidden call-site
 oracle (`oracle_events.jsonl`; N/A for the log-based methods). Additional
-measurements cover model size, 10-fold CV, input-log adequacy and build-time
+measurements cover model size, 10-fold CV and build-time
 scalability as log volume grows. CV measures stability on this fixture;
 the scenario-level `valid_heldout` split tests generalization.
 

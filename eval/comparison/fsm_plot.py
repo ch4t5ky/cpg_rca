@@ -92,10 +92,10 @@ def layout(fsm, event_codes, unique, *, executable, accent):
     return json.loads(result.stdout)
 
 
-def draw_layout(ax, graph, width, *, accent, ink):
+def draw_layout(ax, graph, width, *, accent, ink, font_size=8, scale=1):
     for edge in graph["edges"]:
         color = edge["color"]
-        line_width = 1.25 if color == accent else 0.75
+        line_width = scale * (1.25 if color == accent else 0.75)
         for drawing in edge.get("_draw_", ()):
             if drawing["op"] in {"b", "B"}:
                 points = drawing["points"]
@@ -104,18 +104,25 @@ def draw_layout(ax, graph, width, *, accent, ink):
         for drawing in edge.get("_hdraw_", ()):
             if drawing["op"] in {"p", "P"}:
                 ax.add_patch(Polygon(drawing["points"], color=color, linewidth=0))
-        if edge["label"]:
-            x, y = map(float, edge["lp"].split(","))
-            ax.text(x, y, edge["label"], color=ink, fontsize=8, va="center", ha="center",
-                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.6})
+        label = edge.get("label") or edge.get("xlabel")
+        if label:
+            x, y = map(float, (edge.get("lp") or edge["xlp"]).split(","))
+            if "label_origin" in edge:
+                origin_x, origin_y = edge["label_origin"]
+                ax.plot([origin_x, x], [origin_y, y], color=color, linewidth=0.42, linestyle=":")
+            ax.text(x, y, label, color=ink, fontsize=font_size, va="center", ha="center",
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.6 * scale})
     for node in graph["objects"]:
+        border = node.get("color", ink)
+        line_style = "--" if node.get("style") == "dashed" else "-"
         ellipses = [item["rect"] for item in node.get("_draw_", ()) if item["op"] in {"e", "E"}]
         for i, (x, y, w, h) in enumerate(sorted(ellipses, key=lambda ellipse: -ellipse[2])):
             ax.add_patch(Ellipse((x, y), 2 * w, 2 * h, facecolor=ink if node["name"] == "entry" else "white",
-                                 edgecolor=ink, linewidth=0.7, fill=i == 0, zorder=3))
+                                 edgecolor=border, linewidth=0.7 * scale, linestyle=line_style,
+                                 fill=i == 0, zorder=3))
         x, y = map(float, node["pos"].split(","))
         if node["label"]:
-            ax.text(x, y, node["label"], ha="center", va="center", color=ink, fontsize=8, zorder=4)
+            ax.text(x, y, node["label"], ha="center", va="center", color=ink, fontsize=font_size, zorder=4)
     _, bottom, _, top = map(float, graph["bb"].split(","))
     ax.set(xlim=(-4, width - 4), ylim=(bottom - 4, top + 4), aspect="equal")
     ax.set_axis_off()
