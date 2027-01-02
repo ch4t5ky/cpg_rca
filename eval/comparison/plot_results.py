@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import math
 import subprocess
 from collections import Counter, defaultdict
@@ -299,8 +298,6 @@ def main():
         parser.error("summary.csv and per_execution.csv are required.")
     folds = read_csv(reports / "cv_per_fold.csv")
     scalability = read_csv((args.scalability_dir or reports.parent / "scalability") / "scalability.csv")
-    config_path = reports / "config.json"
-    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
     out_dir.mkdir(parents=True, exist_ok=True)
     producers = [
         ("fig1_generalization", lambda: plot_generalization(summary, executions)),
@@ -320,7 +317,7 @@ def main():
     else:
         save_figure(fig, out_dir, "fig4_behavioural_model_comparison")
     methods = [(method, style(method)[0]) for method in order(row["method"] for row in summary)]
-    write_tables(tables_dir, summary, folds, config, methods)
+    write_tables(tables_dir, summary, folds, methods)
 
 
 if __name__ == "__main__":

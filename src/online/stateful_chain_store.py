@@ -21,7 +21,6 @@ no Trie candidate is available.
 from __future__ import annotations
 
 import csv
-import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -29,6 +28,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import pandas as pd
 
 from src.offline.finite_state_machine import LogTransition, StaticLogFSM
+from src.online.trie_matcher import normalize_text, template_tokens
 
 
 @dataclass(frozen=True)
@@ -120,20 +120,10 @@ class HypothesisEvent:
 ChainEvent = HypothesisEvent
 
 
-def normalize_text(value: str) -> str:
-    value = (value or "").lower()
-    value = re.sub(r"[^\w*]+", " ", value, flags=re.UNICODE)
-    return re.sub(r"\s+", " ", value).strip()
-
-
-def _template_tokens(template: str) -> List[str]:
-    return normalize_text(template.replace("<*>", " <*> ")).split()
-
-
 def template_score(message: str, template: str) -> float:
     """Fallback lexical match score used only when no Trie CALL candidate exists."""
     message_tokens = normalize_text(message).split()
-    static_tokens = [token for token in _template_tokens(template) if token != "<*>"]
+    static_tokens = [token for token in template_tokens(template) if token != "<*>"]
     if not message_tokens or not static_tokens:
         return 0.0
 

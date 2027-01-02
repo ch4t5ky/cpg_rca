@@ -635,7 +635,7 @@ class EntrypointFlow:
         if method.filename.endswith(".py") or ":<module>" in method.full_name:
             bound_arguments = {p.name: arguments[p.name] for p in method.parameters if p.name in arguments}
             guard_copies = refine_python_cfg(
-                self._G, raw_cfg, parent, root_raw_node_id, bound_arguments
+                self._G, raw_cfg, parent, root_raw_node_id, bound_arguments, internal=self._fn_index,
             )
 
         # Each raw node has either a represented unit or is transparent.

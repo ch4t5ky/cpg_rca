@@ -43,7 +43,7 @@ def count(row, key):
     return f"{value:g}" if value is not None else "—"
 
 
-def write_tables(out_dir, summary, folds, config, methods):
+def write_tables(out_dir, summary, folds, methods):
     out_dir.mkdir(parents=True, exist_ok=True)
     by_key = {(r["method"], r["block"]): r for r in summary if r.get("status") == "ok"}
     rows = []
@@ -86,14 +86,3 @@ def write_tables(out_dir, summary, folds, config, methods):
     rows = [[name, *(specificity(by_key.get((method, block), {})) for block in blocks)]
             for method, name in methods if any((method, block) in by_key for block in blocks)]
     write_table(out_dir, "specificity", ["Method", "Curated", "Mutants", "Known events", "Unknown events"], rows)
-
-    logs = config.get("input_logs", {})
-    dimensions = {"templates": "Templates", "ktails": f'{logs.get("k", 2)}-tails',
-                  "sequences": "Sequences", "components": "Components"}
-    rows = [
-        [label, dimensions.get(dimension, dimension), percent(row.get("value")),
-         row.get("unique_C", row.get("distinct_types", "—")), row.get("N", row.get("observations", "—"))]
-        for group, label in (("lds", "Log diversity"), ("gt_coverage", "Good–Turing coverage"))
-        for dimension, row in logs.get(group, {}).items()
-    ]
-    write_table(out_dir, "log_adequacy", ["Metric", "Dimension", "Value", "Distinct types", "Observations"], rows)

@@ -29,7 +29,16 @@ import statistics
 NA = "N/A"
 
 
-def metric_block(rows: list[dict]) -> dict:
+def sequence_counts(sequences: list[list[str]]) -> dict[str, int]:
+    return {
+        "n_logs": len(sequences),
+        "n_entries": sum(map(len, sequences)),
+        "n_templates": len({event for seq in sequences for event in seq}),
+        "n_distinct_sequences": len({tuple(seq) for seq in sequences}),
+    }
+
+
+def metric_block(rows: list[dict], *, include_timing: bool = True) -> dict:
     """Compute recall/specificity/BA over one set of per-execution rows.
 
     Numerators and denominators are always included so the summary is
@@ -52,8 +61,7 @@ def metric_block(rows: list[dict]) -> dict:
     else:
         balanced = (recall_valid + specificity) / 2
 
-    check_times = [r["check_time_s"] for r in decided if r.get("check_time_s") is not None]
-    return {
+    metrics = {
         "n_cases": len(decided),
         "n_valid": len(valid),
         "n_invalid": len(invalid),
@@ -64,14 +72,19 @@ def metric_block(rows: list[dict]) -> dict:
         "recall_valid": round(recall_valid, 6) if recall_valid is not NA else NA,
         "specificity_invalid": round(specificity, 6) if specificity is not NA else NA,
         "balanced_accuracy": round(balanced, 6) if balanced is not NA else NA,
-        "check_time_total_s": round(sum(check_times), 6),
-        "check_time_mean_s": round(sum(check_times) / len(check_times), 6) if check_times else NA,
     }
+    if include_timing:
+        times = [r["check_time_s"] for r in decided if r.get("check_time_s") is not None]
+        total = sum(times)
+        metrics["check_time_total_s"] = round(total, 6)
+        metrics["check_time_mean_s"] = round(total / len(times), 6) if times else NA
+    return metrics
 
 
 def summarize(rows: list[dict], method: str, status: str = "ok",
               build_time_s: object = NA, coverage: object = NA,
-              extra: dict | None = None) -> list[dict]:
+              extra: dict | None = None, *, include_timing: bool = True,
+              selected_blocks: tuple[str, ...] | None = None) -> list[dict]:
     """Build summary rows for one method across the standard evaluation blocks.
 
     Blocks: ``valid_all`` (every valid trace), ``valid_known`` (scenarios that
@@ -89,31 +102,23 @@ def summarize(rows: list[dict], method: str, status: str = "ok",
     (valid + invalid, the only block where balanced accuracy is defined
     whenever both classes exist).
     """
-    blocks = {
-        "combined": list(rows),
-        "valid_all": [r for r in rows if r["ground_truth"] == "valid"],
-        "valid_known": [r for r in rows if r["ground_truth"] == "valid" and r["group"] == "known"],
-        "valid_heldout": [r for r in rows if r["ground_truth"] == "valid" and r["group"] == "heldout"],
-        "valid_test_split": [r for r in rows if r["ground_truth"] == "valid" and r["split"] == "test"],
-        "invalid": [r for r in rows if r["ground_truth"] == "invalid"],
-        "invalid_known_alphabet": [r for r in rows if r["ground_truth"] == "invalid"
-                                   and r.get("invalid_group") == "known_alphabet"],
-        "invalid_unknown_event": [r for r in rows if r["ground_truth"] == "invalid"
-                                  and r.get("invalid_group") == "unknown_event"],
-        "invalid_curated": [r for r in rows if r["ground_truth"] == "invalid"
-                            and r.get("origin") == "curated"],
-        "invalid_mutant": [r for r in rows if r["ground_truth"] == "invalid"
-                           and r.get("origin") == "mutant"],
+    filters = {
+        "combined": lambda r: True,
+        "valid_all": lambda r: r["ground_truth"] == "valid",
+        "valid_known": lambda r: r["ground_truth"] == "valid" and r["group"] == "known",
+        "valid_heldout": lambda r: r["ground_truth"] == "valid" and r["group"] == "heldout",
+        "valid_test_split": lambda r: r["ground_truth"] == "valid" and r["split"] == "test",
+        "invalid": lambda r: r["ground_truth"] == "invalid",
+        "invalid_known_alphabet": lambda r: r["ground_truth"] == "invalid" and r.get("invalid_group") == "known_alphabet",
+        "invalid_unknown_event": lambda r: r["ground_truth"] == "invalid" and r.get("invalid_group") == "unknown_event",
+        "invalid_curated": lambda r: r["ground_truth"] == "invalid" and r.get("origin") == "curated",
+        "invalid_mutant": lambda r: r["ground_truth"] == "invalid" and r.get("origin") == "mutant",
     }
     out = []
-    for block_name, block_rows in blocks.items():
-        metrics = metric_block(block_rows) if status == "ok" else {
-            "n_cases": 0, "n_valid": 0, "n_invalid": 0,
-            "tp_valid_accepted": 0, "fn_valid_rejected": 0,
-            "tn_invalid_rejected": 0, "fp_invalid_accepted": 0,
-            "recall_valid": NA, "specificity_invalid": NA, "balanced_accuracy": NA,
-            "check_time_total_s": 0.0, "check_time_mean_s": NA,
-        }
+    for block_name in filters if selected_blocks is None else selected_blocks:
+        matches = filters[block_name]
+        block_rows = [row for row in rows if matches(row)] if status == "ok" else []
+        metrics = metric_block(block_rows, include_timing=include_timing)
         row = {
             "method": method,
             "block": block_name,

@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from eval.comparison.run import AALPY_DIR, build_aalpy
+from eval.comparison.adapters.aalpy import build_aalpy
+from eval.comparison.paths import AALPY_DIR
 
 
 @pytest.mark.parametrize("variant", ["RPNI", "EDSM", "Alergia"])

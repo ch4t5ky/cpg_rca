@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
-import os
-import json
-import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def codex_model():
+    return os.environ.get("LOGSYNTHFSM_CODEX_MODEL", "").strip() or "gpt-6-luna"
 
 
 @dataclass
 class CodexClient:
+    model: str = field(default_factory=codex_model)
     timeout_seconds: int = 600
 
     def complete(self, messages, *, temperature: float = 0.0,
@@ -36,15 +39,8 @@ class CodexClient:
             if not auth_path.is_file():
                 raise RuntimeError(f"Codex auth file not found at {auth_path}")
             (codex_home / "auth.json").write_bytes(auth_path.read_bytes())
-            config_path = source_home / "config.toml"
-            if config_path.is_file():
-                config = tomllib.loads(config_path.read_text(encoding="utf-8"))
-                model = config.get("model")
-                if model:
-                    (codex_home / "config.toml").write_text(
-                        f"model = {json.dumps(model)}\n", encoding="utf-8")
             command = [
-                executable, "exec", "--ephemeral", "--ignore-user-config",
+                executable, "exec", "--model", self.model, "--ephemeral", "--ignore-user-config",
                 "--sandbox", "read-only", "--skip-git-repo-check",
                 "-C", temp_dir, "-o", str(output_path), "-",
             ]
@@ -58,8 +54,10 @@ class CodexClient:
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError(f"codex exec timed out after {self.timeout_seconds}s") from exc
             if result.returncode != 0:
-                raise RuntimeError(f"codex exec failed: {result.stderr[-2000:] or result.stdout[-2000:]}")
+                errors = [line for line in result.stderr.splitlines() if line.startswith("ERROR:")]
+                detail = errors[-1] if errors else f"exit status {result.returncode}"
+                raise RuntimeError(f"codex exec failed ({self.model}): {detail}")
             content = output_path.read_text(encoding="utf-8").strip()
             if not content:
                 raise RuntimeError("codex exec returned an empty response")
-        return LLMResponse(content=content, model="codex-cli")
+        return LLMResponse(content=content, model=self.model)

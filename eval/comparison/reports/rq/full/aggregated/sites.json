@@ -1,0 +1,434 @@
+[
+  {
+    "file": "worker/base.py",
+    "function": "clean_registries",
+    "line": 486,
+    "level": "info",
+    "message_expr": "'Worker %s: cleaning registries for queue: %s'",
+    "site_id": "worker/base.py:486"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "clean_group_registries",
+    "line": 501,
+    "level": "info",
+    "message_expr": "'Worker %s: cleaning group registries'",
+    "site_id": "worker/base.py:501"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "work",
+    "line": 672,
+    "level": "info",
+    "message_expr": "'Worker %s: stopping on request'",
+    "site_id": "worker/base.py:672"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "work",
+    "line": 679,
+    "level": "info",
+    "message_expr": "'Worker %s: done, quitting'",
+    "site_id": "worker/base.py:679"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "work",
+    "line": 681,
+    "level": "info",
+    "message_expr": "'Worker %s: idle for %d seconds, quitting'",
+    "site_id": "worker/base.py:681"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "work",
+    "line": 691,
+    "level": "info",
+    "message_expr": "'Worker %s: finished executing %d jobs, quitting'",
+    "site_id": "worker/base.py:691"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "work",
+    "line": 695,
+    "level": "error",
+    "message_expr": "'Worker %s: Redis connection timeout, quitting...'",
+    "site_id": "worker/base.py:695"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "work",
+    "line": 706,
+    "level": "error",
+    "message_expr": "'Worker %s: found an unhandled exception, quitting...'",
+    "site_id": "worker/base.py:706"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_failure",
+    "line": 754,
+    "level": "debug",
+    "message_expr": "'Worker %s: handling failed execution of job %s'",
+    "site_id": "worker/base.py:754"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_failure",
+    "line": 803,
+    "level": "exception",
+    "message_expr": "'Worker %s: failed to persist failure of job %s'",
+    "site_id": "worker/base.py:803"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "_enqueue_dependents_safely",
+    "line": 817,
+    "level": "exception",
+    "message_expr": "'Worker %s: failed to enqueue dependents of job %s'",
+    "site_id": "worker/base.py:817"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "_release_slot_safely",
+    "line": 824,
+    "level": "exception",
+    "message_expr": "'Worker %s: failed to release rate limit slot of job %s'",
+    "site_id": "worker/base.py:824"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "register_birth",
+    "line": 970,
+    "level": "debug",
+    "message_expr": "'Worker %s: registering birth'",
+    "site_id": "worker/base.py:970"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "register_death",
+    "line": 986,
+    "level": "debug",
+    "message_expr": "'Worker %s: registering death'",
+    "site_id": "worker/base.py:986"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "bootstrap",
+    "line": 1023,
+    "level": "info",
+    "message_expr": "'Worker %s: started with PID %d, version %s'",
+    "site_id": "worker/base.py:1023"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "bootstrap",
+    "line": 1027,
+    "level": "info",
+    "message_expr": "'*** Listening on %s...'",
+    "site_id": "worker/base.py:1027"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "check_for_suspension",
+    "line": 1036,
+    "level": "info",
+    "message_expr": "'Worker %s: suspended in burst mode, exiting'",
+    "site_id": "worker/base.py:1036"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "check_for_suspension",
+    "line": 1037,
+    "level": "info",
+    "message_expr": "'Worker %s: note: there could still be unfinished jobs on the queue'",
+    "site_id": "worker/base.py:1037"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "check_for_suspension",
+    "line": 1041,
+    "level": "info",
+    "message_expr": "'Worker %s: suspended, run `rq resume` to resume'",
+    "site_id": "worker/base.py:1041"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "subscribe",
+    "line": 1119,
+    "level": "info",
+    "message_expr": "'Worker %s: subscribing to channel %s'",
+    "site_id": "worker/base.py:1119"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "unsubscribe",
+    "line": 1151,
+    "level": "info",
+    "message_expr": "'Worker %s: unsubscribing from channel %s'",
+    "site_id": "worker/base.py:1151"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "dequeue_job_and_maintain_ttl",
+    "line": 1170,
+    "level": "debug",
+    "message_expr": "'Worker %s: *** Listening on %s...'",
+    "site_id": "worker/base.py:1170"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "dequeue_job_and_maintain_ttl",
+    "line": 1184,
+    "level": "debug",
+    "message_expr": "'Worker %s: dequeueing jobs on queues %s and timeout %s'",
+    "site_id": "worker/base.py:1184"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "dequeue_job_and_maintain_ttl",
+    "line": 1198,
+    "level": "debug",
+    "message_expr": "'Worker %s: dequeued job %s from %s'",
+    "site_id": "worker/base.py:1198"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "dequeue_job_and_maintain_ttl",
+    "line": 1201,
+    "level": "info",
+    "message_expr": "'Worker %s: %s: %s (%s)'",
+    "site_id": "worker/base.py:1201"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "dequeue_job_and_maintain_ttl",
+    "line": 1205,
+    "level": "info",
+    "message_expr": "'Worker %s: %s: %s'",
+    "site_id": "worker/base.py:1205"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "dequeue_job_and_maintain_ttl",
+    "line": 1215,
+    "level": "error",
+    "message_expr": "'Worker %s: could not connect to Redis instance: %s retrying in %d seconds...'",
+    "site_id": "worker/base.py:1215"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "heartbeat",
+    "line": 1249,
+    "level": "debug",
+    "message_expr": "'Worker %s: sent heartbeat to prevent worker timeout. Next one should arrive in %s seconds.'",
+    "site_id": "worker/base.py:1249"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_exception",
+    "line": 1348,
+    "level": "debug",
+    "message_expr": "'Worker %s: handling exception for %s.'",
+    "site_id": "worker/base.py:1348"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_exception",
+    "line": 1361,
+    "level": "error",
+    "message_expr": "'Worker %s: job %s: exception raised while executing (%s)\\n%s'",
+    "site_id": "worker/base.py:1361"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "prepare_job_execution",
+    "line": 1397,
+    "level": "debug",
+    "message_expr": "'Worker %s: preparing for execution of job ID %s'",
+    "site_id": "worker/base.py:1397"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "prepare_job_execution",
+    "line": 1411,
+    "level": "debug",
+    "message_expr": "'Worker %s: job preparation finished.'",
+    "site_id": "worker/base.py:1411"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_retry",
+    "line": 1436,
+    "level": "debug",
+    "message_expr": "'Worker %s: handling retry of job %s'",
+    "site_id": "worker/base.py:1436"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_retry",
+    "line": 1445,
+    "level": "warning",
+    "message_expr": "'Worker %s: job %s has exceeded maximum retry attempts (%d)'",
+    "site_id": "worker/base.py:1445"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_retry",
+    "line": 1468,
+    "level": "exception",
+    "message_expr": "'Worker %s: failed to persist failure of job %s'",
+    "site_id": "worker/base.py:1468"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_retry",
+    "line": 1493,
+    "level": "debug",
+    "message_expr": "'Worker %s: finished handling retry of job %s'",
+    "site_id": "worker/base.py:1493"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_success",
+    "line": 1514,
+    "level": "debug",
+    "message_expr": "'Worker %s: handling successful execution of job %s'",
+    "site_id": "worker/base.py:1514"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_success",
+    "line": 1524,
+    "level": "debug",
+    "message_expr": "'Worker %s: moving dependents of job %s to ready'",
+    "site_id": "worker/base.py:1524"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_success",
+    "line": 1530,
+    "level": "debug",
+    "message_expr": "'Worker %s: calling multi() on pipeline for job %s'",
+    "site_id": "worker/base.py:1530"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_success",
+    "line": 1538,
+    "level": "debug",
+    "message_expr": "\"Worker %s: saving job %s's successful execution result\"",
+    "site_id": "worker/base.py:1538"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_success",
+    "line": 1551,
+    "level": "info",
+    "message_expr": "'Worker %s: job %s scheduled to repeat (%s left)'",
+    "site_id": "worker/base.py:1551"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_success",
+    "line": 1560,
+    "level": "debug",
+    "message_expr": "'Cleaning up execution of job %s'",
+    "site_id": "worker/base.py:1560"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_success",
+    "line": 1576,
+    "level": "info",
+    "message_expr": "'Successfully completed %s job in %ss on worker %s'",
+    "site_id": "worker/base.py:1576"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_success",
+    "line": 1580,
+    "level": "info",
+    "message_expr": "'Successfully completed job %s in %ss on worker %s'",
+    "site_id": "worker/base.py:1580"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "handle_job_success",
+    "line": 1584,
+    "level": "debug",
+    "message_expr": "'Worker %s: finished handling successful execution of job %s'",
+    "site_id": "worker/base.py:1584"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "_finalize_success",
+    "line": 1604,
+    "level": "debug",
+    "message_expr": "'Worker %s: job %s returns a Retry object'",
+    "site_id": "worker/base.py:1604"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "_finalize_success",
+    "line": 1621,
+    "level": "info",
+    "message_expr": "'Worker %s: %s: %s (%s)'",
+    "site_id": "worker/base.py:1621"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "_finalize_success",
+    "line": 1623,
+    "level": "debug",
+    "message_expr": "'Worker %s: result: %r'",
+    "site_id": "worker/base.py:1623"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "_finalize_success",
+    "line": 1628,
+    "level": "info",
+    "message_expr": "'Worker %s: job %s result discarded immediately'",
+    "site_id": "worker/base.py:1628"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "_finalize_success",
+    "line": 1630,
+    "level": "info",
+    "message_expr": "'Worker %s: job %s result is kept for %s seconds'",
+    "site_id": "worker/base.py:1630"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "_finalize_success",
+    "line": 1632,
+    "level": "info",
+    "message_expr": "'Worker %s: job %s result will never expire, clean up result key manually'",
+    "site_id": "worker/base.py:1632"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "_finalize_failure",
+    "line": 1644,
+    "level": "debug",
+    "message_expr": "'Worker %s: job %s raised an exception.'",
+    "site_id": "worker/base.py:1644"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "perform_job",
+    "line": 1684,
+    "level": "debug",
+    "message_expr": "'Worker %s: performing job %s ...'",
+    "site_id": "worker/base.py:1684"
+  },
+  {
+    "file": "worker/base.py",
+    "function": "perform_job",
+    "line": 1686,
+    "level": "debug",
+    "message_expr": "'Worker %s: finished performing job %s'",
+    "site_id": "worker/base.py:1686"
+  }
+]

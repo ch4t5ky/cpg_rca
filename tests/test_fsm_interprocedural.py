@@ -6,15 +6,17 @@ required. The RetryService test reuses the committed CPG artifact
 """
 
 import sys
+import tempfile
 from collections import deque
 from pathlib import Path
 
+import networkx as nx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import networkx as nx  # noqa: E402
-
+import builder  # noqa: E402
+from eval.comparison.adapters.cpg_rca import CpgRcaModel  # noqa: E402
 from src.offline.finite_state_machine import LogFlowExtractor  # noqa: E402
 from src.offline.flow import (  # noqa: E402
     EntrypointFlow,
@@ -24,6 +26,7 @@ from src.offline.flow import (  # noqa: E402
     SemanticUnitKind,
 )
 from src.offline.log import LogTemplateWithMethod  # noqa: E402
+from src.offline.method import _attr, _label  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -459,13 +462,9 @@ def test_retryservice_sequences():
     if not dot.is_file():
         pytest.skip("services/retryservice/export.dot not available")
 
-    from builder import build_log_trie, load_cpg
-
-    graph = load_cpg(dot)
-    import tempfile
-
+    graph = builder.load_cpg(dot)
     with tempfile.TemporaryDirectory() as tmp:
-        templates, _ = build_log_trie(graph, Path(tmp))
+        templates, _ = builder.build_log_trie(graph, Path(tmp))
     analyzer = EntrypointFlow(graph, max_depth=5)
     flow = analyzer.build("107374182421", arguments={"max_attempts": 3})
     assert flow.entrypoint_full_name == ":<module>.RetryService.execute"
@@ -514,3 +513,19 @@ def test_retryservice_sequences():
             "30064771248", "30064771251", "30064771263"} <= {
         t.log_call_node_id for t in fsm.transitions
     }
+
+
+def test_receiver_passed_to_imported_function(tmp_path):
+    graph = builder.load_cpg(ROOT / "tests/fixtures/forwarded.dot")
+    templates, _ = builder.build_log_trie(graph, tmp_path)
+    analyzer = EntrypointFlow(graph)
+    service = "example.py:<module>.Service"
+    entries = {_attr(graph, n, "FULL_NAME"): n for n in graph if _label(graph, n) == "METHOD"}
+
+    flow = analyzer.build(entries[f"{service}.run"], receiver_type=service)
+    assert service + ".emit" in flow.semantic_graphs
+    fsm = LogFlowExtractor(templates).extract(flow)
+
+    model = CpgRcaModel(builder.serialize_fsm(fsm))
+    assert model.check(["starting", "notified", "finished"])[0]
+    assert not model.check(["starting", "finished"])[0]

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 
+from eval.comparison.dataset import single_edits
+
 OPERATION_STARTED = "operation started"
 ATTEMPT_STARTED = "attempt started"
 TEMPORARY_FAILURE = "temporary failure, retrying"
@@ -104,24 +106,6 @@ def valid_sequences(max_attempts: int = DEFAULT_MAX_ATTEMPTS) -> list[tuple[str,
         if word not in out:
             out.append(word)
     return out
-
-
-def single_edits(sequence, insert_alphabet) -> list[tuple[str, tuple[str, ...]]]:
-    seq = tuple(sequence)
-    edits: list[tuple[str, tuple[str, ...]]] = []
-    for i in range(len(seq)):
-        for j in range(i + 1, len(seq)):
-            if seq[i] == seq[j]:
-                continue
-            swapped = list(seq)
-            swapped[i], swapped[j] = swapped[j], swapped[i]
-            edits.append(("swap", tuple(swapped)))
-    for i in range(len(seq)):
-        edits.append(("delete", seq[:i] + seq[i + 1:]))
-    for i in range(len(seq) + 1):
-        for symbol in insert_alphabet:
-            edits.append(("insert", seq[:i] + (symbol,) + seq[i:]))
-    return edits
 
 
 def mutant_traces(sequences, max_attempts: int = DEFAULT_MAX_ATTEMPTS,
